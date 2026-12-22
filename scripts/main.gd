@@ -207,7 +207,7 @@ void fragment() {
 	return m
 
 func make_character(parent: Node3D, model: String, tex: String, robe_idx := 0) -> Dictionary:
-	var is_girl := model == "guofeng_girl"
+	var is_girl := model in ["guofeng_girl", "ai_girl_rigged"]
 	var root := Node3D.new(); root.scale = Vector3.ONE * (0.98 if is_girl else 0.88); parent.add_child(root)
 	var ps: PackedScene = load(CHAR_DIR + model + ".glb")
 	var inst: Node3D = ps.instantiate()
@@ -217,18 +217,20 @@ func make_character(parent: Node3D, model: String, tex: String, robe_idx := 0) -
 	if not is_girl:
 		material.albedo_texture = load(CHAR_DIR + tex)
 		material.roughness = 0.9
-	var robe_mat := girl_robe_material(robe_idx) if is_girl else null
+	var robe_mat := girl_robe_material(robe_idx) if model == "guofeng_girl" else null
 	var stack: Array = [inst]
 	while stack.size() > 0:
 		var n = stack.pop_back()
 		if n is MeshInstance3D:
 			var mi := n as MeshInstance3D
-			if is_girl:
+			if model == "guofeng_girl":
 				if mi.name in ["garment-robe", "garment-sash", "garment-shoes"]:
 					mi.material_override = robe_mat
 				elif mi.name in ["wand-body", "crystal", "garment-book"]:
 					mi.visible = false
 			# 藏起原配武器与腰包(法杖/剑/弓/匕首), 国风道具另挂
+			elif is_girl:
+				pass # AI少女用自带贴图材质
 			elif mi.name.contains("Staff") or mi.name.contains("Sword") or mi.name.contains("Bow") or mi.name.contains("Dagger") or mi.name.contains("Pouch"):
 				mi.visible = false
 			elif mi.mesh:
@@ -433,7 +435,7 @@ func add_sword(parts: Dictionary) -> void:
 	ball(sword, Vector3(0, 0.80, 0), 0.07, GOLD)
 	cyl(sword, Vector3(0.10, 0.36, 0), 0.015, 0.055, 0.34, RED, Vector3.ZERO, 6)
 
-# 国风少女: 簪花步摇 + 提莲花灯(右手) ; 发型选择影响发饰
+# 国风少女: 簪花步摇(提灯已去掉, 人物本体优先) ; 发型选择影响发饰
 func add_girl_accessories(parts: Dictionary, hair: int) -> void:
 	var skel: Skeleton3D = parts.get("skel")
 	if not skel: return
@@ -454,16 +456,6 @@ func add_girl_accessories(parts: Dictionary, hair: int) -> void:
 	else: # 高马尾发带
 		ball(head, Vector3(0, 0.32, -0.10), 0.06, Color(0.85, 0.30, 0.38))
 		box(head, Vector3(0.10, 0.10, -0.16), Vector3(0.05, 0.42, 0.02), Color(0.96, 0.62, 0.72), Vector3(0.25, 0, 0.15))
-	# 莲花灯(右手提)
-	var lamp := Node3D.new(); lamp.position = Vector3(-0.58, 0.92, -0.12); parts.root.add_child(lamp)
-	cyl(lamp, Vector3(0, 0.16, 0), 0.008, 0.008, 0.24, GOLD, Vector3.ZERO, 6)
-	ball(lamp, Vector3(0, 0, 0), 0.11, Color(1.0, 0.78, 0.62), Vector3(1, 1.15, 1), 1.6)
-	for i in range(6):
-		var a := i * TAU / 6.0
-		ball(lamp, Vector3(cos(a) * 0.11, -0.09, sin(a) * 0.11), 0.055, pink, Vector3(1, 0.6, 1), 0.5)
-	cyl(lamp, Vector3(0, -0.20, 0), 0.01, 0.035, 0.16, pink, Vector3.ZERO, 6)
-	var glow := OmniLight3D.new(); glow.light_color = Color(1.0, 0.75, 0.55)
-	glow.light_energy = 0.7; glow.omni_range = 3.0; lamp.add_child(glow)
 	# 背剑(挂根节点背后, 模型面朝-Z故背为+Z)
 	var sword := Node3D.new(); sword.position = Vector3(0.10, 1.28, 0.30); sword.rotation.z = 0.60
 	parts.root.add_child(sword)
@@ -509,10 +501,9 @@ func huohuo_talk() -> void:
 func rebuild_player() -> void:
 	if player_parts.has("root") and is_instance_valid(player_parts.root):
 		player_parts.root.queue_free()
-	# 男=法师长袍改修士袍, 女=国风少女(长发长袍, shader换衣色+簪花提灯背剑)
+	# 男=法师长袍改修士袍, 女=AI生成国风少女(混元3D设定图生成, 骨骼动画转移自旧少女模型)
 	if char_gender == 1:
-		player_parts = make_character(player, "guofeng_girl", "", char_robe_idx)
-		add_girl_accessories(player_parts, char_hair)
+		player_parts = make_character(player, "ai_girl_rigged", "", char_robe_idx)
 	else:
 		player_parts = make_character(player, "wizard", "wizard_robe" + str(char_robe_idx) + ".jpg")
 		add_hair(player_parts, char_hair)
