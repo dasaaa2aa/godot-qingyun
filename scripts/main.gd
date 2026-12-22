@@ -5,6 +5,7 @@ extends Node3D
 # 地面: ambientCG CC0贴图(草地/石板路) + MultiMesh草叶面片+风吹shader
 var player: CharacterBody3D
 var player_parts := {}
+var cam_dist := 7.4
 var cam_yaw := 0.0
 var cam_pitch := 0.0
 var npcs: Array = []
@@ -1028,6 +1029,11 @@ func _ready() -> void:
 		get_tree().quit()
 
 func _unhandled_input(event: InputEvent) -> void:
+	if event is InputEventMouseButton and event.pressed:
+		if event.button_index == MOUSE_BUTTON_WHEEL_UP:
+			cam_dist = clamp(cam_dist - 0.8, 2.5, 14.0)
+		elif event.button_index == MOUSE_BUTTON_WHEEL_DOWN:
+			cam_dist = clamp(cam_dist + 0.8, 2.5, 14.0)
 	if event is InputEventMouseMotion and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED and not settings_open and not dialogue_open and not create_open:
 		cam_yaw -= event.relative.x * sensitivity
 		cam_pitch = clamp(cam_pitch - event.relative.y * sensitivity * 0.7, -1.0, 0.5)
@@ -1071,6 +1077,8 @@ func _physics_process(delta: float) -> void:
 	var pivot: Node3D = player.get_node("CamPivot")
 	pivot.rotation.y = cam_yaw - player.rotation.y
 	pivot.rotation.x = cam_pitch
+	var cam_node: Camera3D = pivot.get_child(0)
+	cam_node.position = Vector3(0, 2.1 * cam_dist / 7.4, cam_dist)
 	near_npc = {}
 	for n in npcs:
 		if player.global_position.distance_to(n.node.global_position) < 3.4:
