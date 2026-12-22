@@ -1,6 +1,6 @@
 extends Node3D
 # 青云山脚·临渊镇 — Godot 3D 第三人称背后视角
-# WASD移动 鼠标拖动转镜头 Shift疾跑 E对话
+# WASD移动 鼠标直接转视角(自动锁定,Esc释放,点击重新锁定) Shift疾跑 E对话
 # 美术: 程序化国风低多边形(青瓦木屋/石板路/竹林溪流/远山云海), 无外部素材依赖
 var player: CharacterBody3D
 var player_parts := {}
@@ -373,20 +373,26 @@ func _ready() -> void:
 	style.content_margin_top = 10; style.content_margin_bottom = 10
 	panel.add_theme_stylebox_override("panel", style)
 	label = Label.new()
-	label.text = "青云山脚 · 临渊镇    WASD移动 · 鼠标拖动转镜头 · Shift疾跑 · E对话"
+	label.text = "青云山脚 · 临渊镇    WASD移动 · 鼠标转视角 · Shift疾跑 · E对话 · Esc释放鼠标"
 	label.add_theme_font_size_override("font_size", 21)
 	label.add_theme_color_override("font_color", Color(0.97, 0.94, 0.86))
 	panel.add_child(label)
 	print("3D临渊镇(国风低多边形)加载完成")
+	if not OS.has_environment("SHOT"):
+		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 	if OS.has_environment("SHOT"):
 		await get_tree().create_timer(1.6).timeout
 		get_viewport().get_texture().get_image().save_png(OS.get_environment("SHOT"))
 		get_tree().quit()
 
 func _unhandled_input(event: InputEvent) -> void:
-	if event is InputEventMouseMotion and Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT):
+	if event is InputEventMouseMotion and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
 		cam_yaw -= event.relative.x * 0.005
 		cam_pitch = clamp(cam_pitch - event.relative.y * 0.003, -1.0, 0.2)
+	if event is InputEventMouseButton and event.pressed and Input.mouse_mode != Input.MOUSE_MODE_CAPTURED:
+		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+	if event is InputEventKey and event.pressed and event.keycode == KEY_ESCAPE:
+		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	if event is InputEventKey and event.pressed and event.keycode == KEY_E:
 		for n in npcs:
 			if player.global_position.distance_to(n.node.global_position) < 3.2:
