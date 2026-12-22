@@ -16,3 +16,6 @@ window/handheld/orientation="landscape"
 [rendering]
 renderer/rendering_method="gl_compatibility"
 textures/canvas_textures/default_texture_filter=0
+
+[editor_plugins]
+enabled=PackedStringArray("res://addons/asset_unpack/plugin.cfg")
