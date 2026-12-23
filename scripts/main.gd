@@ -39,6 +39,9 @@ var huohuo_t := 0.0
 var huohuo_line_idx := 0
 var huohuo_bubble_timer := 0.0
 var huohuo_shot := false
+var huohuo_anim: AnimationPlayer
+var huohuo_state := ""
+var huohuo_wave_timer := 0.0
 var roof_houses: Array = []
 var hp := 72.0; var hp_max := 100.0; var mp := 46.0; var mp_max := 60.0
 var hp_bar: ProgressBar; var mp_bar: ProgressBar; var hp_text: Label; var mp_text: Label
@@ -625,7 +628,11 @@ func add_girl_accessories(parts: Dictionary, hair: int) -> void:
 	cyl(sword, Vector3(0, 0.50, 0), 0.04, 0.04, 0.30, Color(0.85, 0.55, 0.62), Vector3.ZERO, 8)
 	cyl(sword, Vector3(0.09, 0.28, 0), 0.012, 0.045, 0.30, pink, Vector3.ZERO, 6)
 
-# 火火小伙伴: 3D Q版模型(混元生成+Blender减面3万面)漂浮跟随, G键对话
+# 火火小伙伴: 3D Q版模型(混元生成+Blender减面3万面+绑骨17骨)漂浮跟随, G键对话挥手
+func huohuo_play(state: String) -> void:
+	if huohuo_anim and huohuo_state != state and huohuo_anim.has_animation(state):
+		huohuo_state = state
+		huohuo_anim.play(state, 0.25)
 func make_huohuo() -> void:
 	huohuo = Node3D.new(); huohuo.position = Vector3(1.6, 1.7, 15.8); add_child(huohuo)
 	huohuo_model = Node3D.new()
@@ -633,6 +640,12 @@ func make_huohuo() -> void:
 	inst.rotation.y = PI # 模型面朝+Z, 转成-Z与玩家朝向一致
 	huohuo_model.add_child(inst)
 	huohuo.add_child(huohuo_model)
+	huohuo_anim = inst.get_node_or_null("AnimationPlayer")
+	if huohuo_anim:
+		for loop_name in ["FloatIdle", "Fly"]:
+			if huohuo_anim.has_animation(loop_name):
+				huohuo_anim.get_animation(loop_name).loop_mode = Animation.LOOP_LINEAR
+		huohuo_play("FloatIdle")
 	var glow := OmniLight3D.new(); glow.light_color = Color(1.0, 0.55, 0.30)
 	glow.light_energy = 0.8; glow.omni_range = 2.6; glow.position = Vector3(-0.3, 0, 0.3)
 	huohuo.add_child(glow)
@@ -656,6 +669,8 @@ func huohuo_talk() -> void:
 	huohuo_line_idx += 1
 	huohuo_bubble.visible = true
 	huohuo_bubble_timer = 3.2
+	huohuo_wave_timer = 1.7
+	huohuo_play("Wave")
 
 func rebuild_player() -> void:
 	if player_parts.has("root") and is_instance_valid(player_parts.root):
@@ -1346,8 +1361,14 @@ func _ready() -> void:
 		huohuo_shot = true
 		if huohuo:
 			huohuo.global_position = Vector3(1.05, 1.55, 14.6)
-			huohuo.rotation.y = PI # 面向镜头展示
+			huohuo.rotation.y = PI - 0.55 # 面向镜头展示(侧一点露出挥手臂)
 		huohuo_talk()
+		if huohuo_anim:
+			if OS.has_environment("SHOT_HUOHUO_FLY"):
+				huohuo_state = "Fly"; huohuo_anim.play("Fly"); huohuo_anim.seek(0.3, true)
+			else:
+				huohuo_anim.play("Wave"); huohuo_anim.seek(0.7, true)
+			huohuo_anim.speed_scale = 0.0
 	if OS.has_environment("SHOT_CLOSEUP"):
 		set_create_open(false)
 		player.position = Vector3(0, 0.2, 17)
@@ -1471,11 +1492,17 @@ func _physics_process(delta: float) -> void:
 		var target: Vector3 = player.global_position + side + Vector3(0, 1.70 + sin(huohuo_t * 2.2) * 0.14, 0)
 		var dist := huohuo.global_position.distance_to(target)
 		var lerp_w := clampf(delta * (6.0 if dist > 3.0 else 2.6), 0.0, 1.0)
+		var prev_pos := huohuo.global_position
 		huohuo.global_position = huohuo.global_position.lerp(target, lerp_w)
+		var fly_speed := prev_pos.distance_to(huohuo.global_position) / maxf(delta, 0.001)
+		if huohuo_wave_timer > 0.0:
+			huohuo_wave_timer -= delta
+		else:
+			huohuo_play("Fly" if fly_speed > 1.4 or dist > 2.4 else "FloatIdle")
 		huohuo.rotation.y = lerp_angle(huohuo.rotation.y, cam_yaw, clampf(delta * 3.0, 0.0, 1.0))
 		if huohuo_model:
-			huohuo_model.rotation.z = sin(huohuo_t * 1.8) * 0.06
-			huohuo_model.rotation.x = sin(huohuo_t * 1.3) * 0.04
+			huohuo_model.rotation.z = sin(huohuo_t * 1.8) * 0.03
+			huohuo_model.rotation.x = sin(huohuo_t * 1.3) * 0.02
 		if huohuo_bubble_timer > 0.0:
 			huohuo_bubble_timer -= delta
 			if huohuo_bubble_timer <= 0.0 and huohuo_bubble:
