@@ -163,25 +163,208 @@ func lantern_pole(x: float, z: float) -> void:
 		ball(p, Vector3(sx, 2.95, 0), 0.27, Color(0.90, 0.28, 0.17), Vector3(1, 0.82, 1), 0.8)
 		cyl(p, Vector3(sx, 2.62, 0), 0.015, 0.05, 0.26, GOLD)
 
-func pine(x: float, z: float, s := 1.0) -> void:
-	var t := Node3D.new(); t.position = Vector3(x, 0, z); t.scale = Vector3.ONE * s; add_child(t)
-	cyl(t, Vector3(0, 1.3, 0), 0.16, 0.26, 2.6, Color(0.36, 0.25, 0.17), Vector3(0.06, 0, 0.10))
-	var greens := [Color(0.20, 0.42, 0.28), Color(0.25, 0.50, 0.32), Color(0.30, 0.56, 0.36)]
-	for i in range(3):
-		ball(t, Vector3(sin(i * 2.1) * 0.55, 2.9 + i * 0.85, cos(i * 2.1) * 0.55), 1.55 - i * 0.32, greens[i], Vector3(1.25, 0.42, 1.25))
+# ---------- 参数化生成树(tools/gen_trees.py配方预生成变体, 见data/策划笔记.md森林) ----------
+# 松/竹/桃/红枫/灵木: 弯曲树干+逐级分叉+枝梢叶簇面片, 镇内完整树, 镇外MultiMesh森林
+const TREE_VARIANTS := {"pine": 3, "peach": 3, "maple": 3, "ling": 2, "bamboo": 3}
+var tree_mesh_cache := {}
 
-func bamboo(x: float, z: float, hgt: float) -> void:
-	var b := Node3D.new(); b.position = Vector3(x, 0, z); add_child(b)
-	cyl(b, Vector3(0, hgt / 2, 0), 0.055, 0.075, hgt, Color(0.35, 0.62, 0.38), Vector3.ZERO, 8)
-	for i in range(1, 5):
-		cyl(b, Vector3(0, hgt * i / 5.0, 0), 0.085, 0.085, 0.07, Color(0.55, 0.78, 0.50), Vector3.ZERO, 8)
-	for i in range(5):
-		var a := rng.randf() * TAU
-		var leaf := box(b, Vector3(cos(a) * 0.55, hgt - rng.randf_range(0.0, 1.6), sin(a) * 0.55),
-			Vector3(1.15, 0.03, 0.20), Color(0.32, 0.66, 0.36), Vector3(0, -a, rng.randf_range(-0.5, -0.15)))
-		leaf.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+func leaf_wind_material(tex: Texture2D, desat := 0.0, tint := Color.WHITE) -> ShaderMaterial:
+	var sh := Shader.new()
+	sh.code = """
+shader_type spatial;
+render_mode cull_disabled, diffuse_lambert, specular_disabled;
+uniform sampler2D leaf_tex : source_color, filter_linear_mipmap_anisotropic;
+uniform float desat = 0.0;
+uniform vec3 tint : source_color = vec3(1.0);
+void vertex() {
+	vec3 root = (MODEL_MATRIX * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+	float h = clamp(VERTEX.y / 7.0, 0.0, 1.0);
+	float sway = sin(TIME * 1.6 + root.x * 0.35 + root.z * 0.27) * 0.06
+		+ sin(TIME * 3.7 + root.x * 1.3 + VERTEX.y * 1.8) * 0.025;
+	VERTEX.x += sway * h * h;
+	VERTEX.z += sway * 0.6 * h * h;
+}
+void fragment() {
+	vec4 c = texture(leaf_tex, UV);
+	vec3 rgb = mix(c.rgb, vec3(dot(c.rgb, vec3(0.333))), desat) * tint;
+	ALBEDO = rgb * 0.80;
+	ALPHA = c.a;
+	ALPHA_SCISSOR_THRESHOLD = 0.42;
+	ROUGHNESS = 0.95;
+}
+"""
+	var m := ShaderMaterial.new(); m.shader = sh
+	m.set_shader_parameter("leaf_tex", tex)
+	m.set_shader_parameter("desat", desat)
+	m.set_shader_parameter("tint", Vector3(tint.r, tint.g, tint.b))
+	return m
+
+func find_mesh_instance(n: Node) -> MeshInstance3D:
+	if n is MeshInstance3D: return n
+	for c in n.get_children():
+		var f := find_mesh_instance(c)
+		if f: return f
+	return null
+
+func tree_mesh(species: String, variant: int) -> Mesh:
+	var key := species + "_" + str(variant)
+	if tree_mesh_cache.has(key): return tree_mesh_cache[key]
+	var ps: PackedScene = load("res://assets/models/trees/" + key + ".glb")
+	var inst: Node3D = ps.instantiate()
+	var mi := find_mesh_instance(inst)
+	var mesh: Mesh = mi.mesh.duplicate()
+	for s in range(mesh.get_surface_count()):
+		var sm: Material = mesh.surface_get_material(s)
+		if sm and sm.resource_name.begins_with("leaf"):
+			var tex: Texture2D = (sm as StandardMaterial3D).albedo_texture
+			# 红枫降饱和压暗, 避免荧光橙红抢画面
+			if species == "maple":
+				mesh.surface_set_material(s, leaf_wind_material(tex, 0.24, Color(0.86, 0.80, 0.82)))
+			else:
+				mesh.surface_set_material(s, leaf_wind_material(tex))
+	tree_mesh_cache[key] = mesh
+	inst.free()
+	return mesh
+
+func spawn_tree(species: String, x: float, z: float, s := 1.0, collide := true) -> void:
+	var variant := rng.randi() % int(TREE_VARIANTS[species])
+	var mi := MeshInstance3D.new()
+	mi.mesh = tree_mesh(species, variant)
+	mi.position = Vector3(x, 0, z)
+	mi.rotation.y = rng.randf() * TAU
+	mi.scale = Vector3(s * rng.randf_range(0.9, 1.1), s * rng.randf_range(0.85, 1.2), s * rng.randf_range(0.9, 1.1))
+	add_child(mi)
+	if collide: # 近树圆柱碰撞(远树无)
+		var body := StaticBody3D.new(); var col := CollisionShape3D.new()
+		var shape := CylinderShape3D.new()
+		shape.radius = 0.42 * s if species != "bamboo" else 0.85 * s
+		shape.height = 3.2 * s
+		col.shape = shape; col.position = Vector3(x, 1.6 * s, z)
+		body.add_child(col); add_child(body)
+	if species == "peach": # 落花瓣(扁圆片)
+		for i in range(14):
+			var a := rng.randf() * TAU; var r := rng.randf_range(0.4, 2.4) * s
+			cyl(self, Vector3(x + cos(a) * r, 0.05, z + sin(a) * r), rng.randf_range(0.10, 0.2),
+				rng.randf_range(0.10, 0.2), 0.03, Color(0.97, 0.72, 0.80), Vector3.ZERO, 8)
+
+# 镇外森林: 噪声密度+网格抖动(近似Poisson间距)避道路/建筑/溪流, MultiMesh批量+远景billboard
+func make_forest() -> void:
+	var noise := FastNoiseLite.new()
+	noise.seed = 20261223; noise.frequency = 0.032; noise.noise_type = FastNoiseLite.TYPE_SIMPLEX
+	var noise2 := FastNoiseLite.new()
+	noise2.seed = 777; noise2.frequency = 0.05
+	var placements := {} # key -> Array[Transform3D]
+	var total := 0
+	var gx := -72.0
+	while gx < 72.0:
+		var gz := -72.0
+		while gz < 62.0:
+			gz += 3.6
+			var px: float = gx + rng.randf_range(-1.3, 1.3)
+			var pz: float = gz + rng.randf_range(-1.3, 1.3)
+			if abs(px) < 16.5 and pz > -44 and pz < 38: continue # 镇区建筑带
+			if abs(px - 19) < 4.4: continue # 溪流
+			if abs(px) < 5.6 and pz > -48 and pz < 46: continue # 主路
+			if abs(pz) < 5.2 and px > -36 and px < 16: continue # 横路
+			var density := noise.get_noise_2d(px, pz)
+			var edge := clampf((Vector2(px, pz).length() - 30.0) / 45.0, 0.0, 1.0)
+			if density < -0.28 + edge * 0.35: continue # 林间空地, 越远越疏
+			var species := "pine"
+			var pick := noise2.get_noise_2d(px, pz)
+			if px < -16 and pz > -46 and pz < 42:
+				species = "bamboo" if rng.randf() < 0.72 else "pine" # 西竹林
+			elif px > 26:
+				species = "maple" if pick > 0.32 else ("peach" if rng.randf() < 0.3 else "pine") # 溪东枫桃(枫占比下调)
+			elif pz < -44:
+				species = "pine" if rng.randf() < 0.8 else "ling" # 北山松林
+			else:
+				species = "pine" if pick > -0.1 else ("maple" if rng.randf() < 0.35 else "ling")
+			if rng.randf() < 0.03: species = "ling" # 灵木稀有
+			var variant := rng.randi() % int(TREE_VARIANTS[species])
+			var key := species + "_" + str(variant)
+			if not placements.has(key): placements[key] = []
+			var sc := rng.randf_range(0.72, 1.32)
+			var basis := Basis(Vector3.UP, rng.randf() * TAU).scaled(
+				Vector3(sc, sc * rng.randf_range(0.85, 1.25), sc))
+			placements[key].append(Transform3D(basis, Vector3(px, -0.1, pz)))
+			total += 1
+		gx += 3.6
+	for key in placements:
+		var parts: PackedStringArray = key.rsplit("_", true, 1)
+		var mm := MultiMesh.new()
+		mm.transform_format = MultiMesh.TRANSFORM_3D
+		mm.mesh = tree_mesh(parts[0], int(parts[1]))
+		mm.instance_count = placements[key].size()
+		for i in range(placements[key].size()):
+			mm.set_instance_transform(i, placements[key][i])
+		var mmi := MultiMeshInstance3D.new()
+		mmi.multimesh = mm
+		mmi.custom_aabb = AABB(Vector3(-80, -1, -80), Vector3(160, 16, 160))
+		add_child(mmi)
+	print("森林MultiMesh树: ", total)
+	# 远景billboard环(2三角形面片x2交叉, LOD)
+	var bb_mesh := ArrayMesh.new()
+	var verts := PackedVector3Array(); var uvs := PackedVector2Array(); var norms := PackedVector3Array()
+	for rot in [0.0, PI / 2]:
+		var right := Vector3(cos(rot), 0, sin(rot)) * 3.6
+		var quad := [-right, right, right + Vector3(0, 10.5, 0), -right, right + Vector3(0, 10.5, 0), -right + Vector3(0, 10.5, 0)]
+		var quv := [Vector2(0, 1), Vector2(1, 1), Vector2(1, 0), Vector2(0, 1), Vector2(1, 0), Vector2(0, 0)]
+		for i in range(6):
+			verts.append(quad[i]); uvs.append(quv[i]); norms.append(Vector3(0, 0, 1))
+	var arrays := []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = verts; arrays[Mesh.ARRAY_TEX_UV] = uvs; arrays[Mesh.ARRAY_NORMAL] = norms
+	bb_mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	for bb_name in ["billboard_pine", "billboard_green", "billboard_maple"]:
+		var mat_bb := StandardMaterial3D.new()
+		mat_bb.albedo_texture = load("res://assets/models/trees/tex/" + bb_name + ".png")
+		mat_bb.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+		if bb_name == "billboard_maple": # 远景红枫同步降饱和
+			mat_bb.albedo_color = Color(0.80, 0.78, 0.80)
+		mat_bb.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA_SCISSOR
+		mat_bb.alpha_scissor_threshold = 0.42
+		mat_bb.cull_mode = BaseMaterial3D.CULL_DISABLED
+		mat_bb.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		var mesh2: ArrayMesh = bb_mesh.duplicate()
+		mesh2.surface_set_material(0, mat_bb)
+		var mm2 := MultiMesh.new()
+		mm2.transform_format = MultiMesh.TRANSFORM_3D
+		mm2.mesh = mesh2
+		mm2.instance_count = 90
+		for i in range(90):
+			var a := rng.randf() * TAU
+			var r := rng.randf_range(76, 90)
+			var sc2 := rng.randf_range(0.9, 1.6)
+			var basis2 := Basis(Vector3.UP, rng.randf() * TAU).scaled(Vector3(sc2, sc2, sc2))
+			mm2.set_instance_transform(i, Transform3D(basis2,
+				Vector3(cos(a) * r, -0.6, sin(a) * r * 0.92 - 6)))
+		var mmi2 := MultiMeshInstance3D.new()
+		mmi2.multimesh = mm2
+		mmi2.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		mmi2.custom_aabb = AABB(Vector3(-100, -1, -100), Vector3(200, 20, 200))
+		add_child(mmi2)
 
 
+func stone_wall(x: float, z: float, length: float, rot_y: float) -> void:
+	var wnode := Node3D.new(); wnode.position = Vector3(x, 0, z); wnode.rotation.y = rot_y; add_child(wnode)
+	var mi := MeshInstance3D.new(); var bm := BoxMesh.new(); bm.size = Vector3(length, 0.85, 0.42); mi.mesh = bm
+	var m := StandardMaterial3D.new(); m.albedo_texture = load("res://assets/textures/stone.jpg")
+	m.uv1_triplanar = true; m.uv1_scale = Vector3(0.5, 0.5, 0.5); m.roughness = 1.0
+	mi.material_override = m; mi.position.y = 0.42; wnode.add_child(mi)
+	box(wnode, Vector3(0, 0.92, 0), Vector3(length + 0.15, 0.14, 0.58), Color(0.30, 0.38, 0.44))
+	for sx in [-length / 2, length / 2]:
+		box(wnode, Vector3(sx, 0.55, 0), Vector3(0.5, 1.1, 0.55), Color(0.58, 0.57, 0.54))
+		ball(wnode, Vector3(sx, 1.22, 0), 0.30, Color(0.36, 0.60, 0.34), Vector3(1, 0.75, 1))
+	var body := StaticBody3D.new(); var col := CollisionShape3D.new()
+	var shape := BoxShape3D.new(); shape.size = Vector3(length, 0.95, 0.45); col.shape = shape
+	col.position.y = 0.47; body.add_child(col); wnode.add_child(body)
+
+func lantern_string(x1: float, x2: float, z: float, y := 5.6) -> void:
+	for i in range(9):
+		var t := i / 8.0
+		var px := lerpf(x1, x2, t); var py := y - sin(t * PI) * 0.85
+		ball(self, Vector3(px, py, z), 0.21, Color(0.90, 0.28, 0.17), Vector3(1, 0.85, 1), 0.85)
+		cyl(self, Vector3(px, py - 0.30, z), 0.012, 0.04, 0.22, GOLD, Vector3.ZERO, 6)
 
 # ---------- 可进入房屋: 正确比例(门2.1/层高3.3/开间3.5/出檐0.8/台基0.45) ----------
 func solid(parent: Node3D, pos: Vector3, size: Vector3, c: Color, rot := Vector3.ZERO, emit := 0.0) -> MeshInstance3D:
@@ -226,72 +409,51 @@ func furniture_shelf(h: Node3D, x: float, z: float, rot_y: float, kind: String) 
 			else:
 				box(sh, Vector3(ix, y + 0.16, 0.22), Vector3(0.16, 0.34, 0.12), [Color(0.55,0.35,0.30),Color(0.35,0.45,0.60),Color(0.60,0.55,0.35)][(i+lvl)%3])
 
+func wall_col(parent: Node3D, pos: Vector3, size: Vector3, rot := Vector3.ZERO) -> void:
+	var body := StaticBody3D.new(); var col := CollisionShape3D.new()
+	var shape := BoxShape3D.new(); shape.size = size; col.shape = shape
+	body.position = pos; body.rotation = rot; body.add_child(col); parent.add_child(body)
+
+func collect_roof(n: Node, out: Array) -> void:
+	for c in n.get_children():
+		if c.name.begins_with("Roof"): out.append(c)
+		collect_roof(c, out)
+
+# Blender详细建模房屋(设计稿: 深木构架白墙青瓦飞檐阳台花窗红灯笼), 可进入
 func enterable_house(x: float, z: float, rot_y: float, name_text: String, kind: String, w := 7.0, d := 5.6) -> void:
 	var h := Node3D.new(); h.position = Vector3(x, 0, z); h.rotation.y = rot_y; add_child(h)
-	var wall_h := 3.3; var base := 0.45; var door_w := 1.5; var door_h := 2.15
-	# 台基+台阶+木地板
-	box(h, Vector3(0, base/2, 0), Vector3(w + 0.7, base, d + 0.7), Color(0.60, 0.58, 0.54))
-	for i in range(3):
-		box(h, Vector3(0, 0.08 + i * 0.13, d/2 + 0.95 - i * 0.28), Vector3(2.0, 0.16, 0.34), Color(0.66, 0.64, 0.60))
-	for i in range(int(w / 0.55)):
-		box(h, Vector3(-w/2 + 0.28 + i * 0.55, base + 0.02, 0), Vector3(0.52, 0.05, d - 0.2), Color(0.58, 0.42, 0.27) if i % 2 == 0 else Color(0.52, 0.38, 0.24))
-	# 墙体(双面盒体): 后/侧整墙, 前墙留真门洞
-	var wy := base + wall_h / 2
-	solid(h, Vector3(0, wy, -d/2), Vector3(w, wall_h, 0.2), WALL)
-	solid(h, Vector3(-w/2, wy, 0), Vector3(0.2, wall_h, d), WALL)
-	solid(h, Vector3(w/2, wy, 0), Vector3(0.2, wall_h, d), WALL)
-	var seg_w := (w - door_w) / 2
-	solid(h, Vector3(-(door_w/2 + seg_w/2), wy, d/2), Vector3(seg_w, wall_h, 0.2), WALL)
-	solid(h, Vector3(door_w/2 + seg_w/2, wy, d/2), Vector3(seg_w, wall_h, 0.2), WALL)
-	solid(h, Vector3(0, base + door_h + (wall_h - door_h)/2, d/2), Vector3(door_w, wall_h - door_h, 0.2), WALL)
-	# 门框+半开木门
-	for sx in [-1.0, 1.0]:
-		box(h, Vector3(sx * door_w/2, base + door_h/2, d/2), Vector3(0.14, door_h, 0.3), WOOD_DARK)
-	box(h, Vector3(0, base + door_h, d/2), Vector3(door_w + 0.2, 0.16, 0.3), WOOD_DARK)
-	var door := box(h, Vector3(-door_w/2 + 0.36, base + door_h/2 - 0.05, d/2 - 0.32), Vector3(0.72, door_h - 0.1, 0.07), WOOD, Vector3(0, 0.85, 0))
-	ball(h, Vector3(-0.18, base + 1.05, d/2 - 0.55), 0.055, GOLD)
-	# 窗格心(前墙双窗+侧窗, 暖光)
-	for sx in [-1.0, 1.0]:
-		var wx: float = sx * (w/2 - 1.35)
-		box(h, Vector3(wx, base + 1.95, d/2 + 0.03), Vector3(1.3, 1.35, 0.08), Color(1.0, 0.82, 0.52), Vector3.ZERO, 0.5)
-		box(h, Vector3(wx, base + 1.95, d/2 - 0.03), Vector3(1.3, 1.35, 0.08), Color(1.0, 0.86, 0.60), Vector3.ZERO, 0.35)
-		for i in range(4):
-			box(h, Vector3(wx - 0.49 + i * 0.33, base + 1.95, d/2 + 0.09), Vector3(0.055, 1.35, 0.04), WOOD_DARK)
-			box(h, Vector3(wx, base + 1.45 + i * 0.34, d/2 + 0.09), Vector3(1.3, 0.055, 0.04), WOOD_DARK)
-	# 柱网+梁枋
-	for sx in [-w/2 + 0.15, -w/6, w/6, w/2 - 0.15]:
-		cyl(h, Vector3(sx, wy, d/2 + 0.12), 0.14, 0.16, wall_h, RED if kind == "inn" else WOOD_DARK, Vector3.ZERO, 10)
-	for sx in [-w/2 + 0.15, w/2 - 0.15]:
-		cyl(h, Vector3(sx, wy, -d/2 + 0.1), 0.14, 0.16, wall_h, WOOD_DARK, Vector3.ZERO, 10)
-	box(h, Vector3(0, base + wall_h - 0.12, d/2 + 0.12), Vector3(w + 0.2, 0.26, 0.2), WOOD_DARK)
-	box(h, Vector3(0, base + wall_h - 0.12, -d/2), Vector3(w, 0.26, 0.2), WOOD_DARK)
-	# 屋顶组(进屋隐藏): 瓦面大板+瓦垄+脊+飞檐上翘, 出檐0.85
+	var base := 0.45
+	var model := "house_shop"; var mw := 7.0; var md := 5.6
+	if kind == "inn": model = "house_inn"; mw = 8.4; md = 6.0
+	elif name_text in ["山门驿", "杂货铺"]: model = "house_thatch"; mw = 6.5; md = 5.2
+	var ps: PackedScene = load("res://assets/models/houses/" + model + ".glb")
+	var inst: Node3D = ps.instantiate()
+	inst.scale = Vector3(w / mw, 1.0, d / md); h.add_child(inst)
+	# 屋顶组(进屋隐藏)
 	var roof := Node3D.new(); h.add_child(roof)
-	var roof_h := 1.55
-	var roof_len := sqrt(pow(d/2 + 0.85, 2) + pow(roof_h, 2))
-	var ang := atan2(roof_h, d/2 + 0.85)
-	for sd in [-1.0, 1.0]:
-		var panel := box(roof, Vector3(0, base + wall_h + roof_h/2 + 0.12, sd * (d/4 + 0.4)), Vector3(w + 1.7, 0.15, roof_len), TILE, Vector3(sd * ang, 0, 0))
-		for i in range(13):
-			box(panel, Vector3(-w/2 - 0.7 + i * (w + 1.4) / 12.0, 0.10, 0), Vector3(0.09, 0.07, roof_len * 0.97), TILE_DARK)
-	cyl(roof, Vector3(0, base + wall_h + roof_h + 0.22, 0), 0.19, 0.19, w + 1.8, TILE_DARK, Vector3(0, 0, PI/2), 10)
-	for sx in [-1.0, 1.0]:
-		ball(roof, Vector3(sx * (w/2 + 0.95), base + wall_h + roof_h + 0.32, 0), 0.22, TILE_DARK, Vector3(1, 1.25, 1))
-		for sz in [-1.0, 1.0]:
-			box(roof, Vector3(sx * (w/2 + 0.8), base + wall_h + 0.38, sz * (d/2 + 0.8)), Vector3(1.05, 0.13, 1.05), TILE, Vector3(sz * -0.48, 0, sx * 0.48))
-	for i in range(5):
-		box(roof, Vector3(-w/2 + 0.8 + i * (w - 1.6) / 4, base + wall_h + 0.05, 0), Vector3(0.18, 0.22, d), WOOD_DARK)
+	var roof_nodes: Array = []; collect_roof(inst, roof_nodes)
+	for rn in roof_nodes: rn.reparent(roof, true)
 	roof_houses.append({"roof": roof, "pos": Vector3(x, 0, z), "rot": rot_y, "w": w, "d": d})
-	# 匾额+灯笼+室内暖光
-	box(roof, Vector3(0, base + wall_h + 0.32, d/2 + 0.55), Vector3(2.5, 0.66, 0.1), WOOD_DARK)
+	# 隐形碰撞墙(留门洞)+台阶坡道+二层地板边
+	var wall_h := 3.1; var wy := base + wall_h / 2; var door_w := 1.5; var door_h := 2.15
+	wall_col(h, Vector3(0, wy, -d/2), Vector3(w, wall_h, 0.25))
+	wall_col(h, Vector3(-w/2, wy, 0), Vector3(0.25, wall_h, d))
+	wall_col(h, Vector3(w/2, wy, 0), Vector3(0.25, wall_h, d))
+	var seg_w := (w - door_w) / 2
+	wall_col(h, Vector3(-(door_w/2 + seg_w/2), wy, d/2), Vector3(seg_w, wall_h, 0.25))
+	wall_col(h, Vector3(door_w/2 + seg_w/2, wy, d/2), Vector3(seg_w, wall_h, 0.25))
+	wall_col(h, Vector3(0, base + door_h + (wall_h - door_h)/2, d/2), Vector3(door_w, wall_h - door_h, 0.25))
+	wall_col(h, Vector3(0, 0.22, d/2 + 0.75), Vector3(2.2, 0.12, 1.9), Vector3(-0.24, 0, 0))
+	wall_col(h, Vector3(0, base - 0.06, 0), Vector3(w, 0.12, d))
+	# 匾额字(阳台栏杆招牌位)+竖招牌
 	var sign := Label3D.new(); sign.text = name_text
-	sign.position = Vector3(0, base + wall_h + 0.32, d/2 + 0.64); sign.font_size = 128
-	sign.modulate = Color(0.98, 0.86, 0.55); sign.pixel_size = 0.0044; roof.add_child(sign)
-	for sx in [-1.0, 1.0]:
-		var lx: float = sx * (w/2 - 0.5)
-		cyl(h, Vector3(lx, base + wall_h - 0.25, d/2 + 0.6), 0.02, 0.02, 0.42, WOOD_DARK)
-		ball(h, Vector3(lx, base + wall_h - 0.62, d/2 + 0.6), 0.30, Color(0.90, 0.27, 0.17), Vector3(1, 0.82, 1), 0.85)
-		cyl(h, Vector3(lx, base + wall_h - 0.98, d/2 + 0.6), 0.015, 0.05, 0.28, GOLD)
+	sign.position = Vector3(0, 4.02, d/2 + 0.92); sign.font_size = 128
+	sign.modulate = Color(0.25, 0.16, 0.10); sign.pixel_size = 0.0042; roof.add_child(sign)
+	var vsign := Label3D.new(); vsign.text = name_text.replace(" ", "\n")
+	vsign.position = Vector3(-w/2 + 0.55, 2.6, d/2 + 1.05); vsign.font_size = 110
+	vsign.modulate = Color(0.30, 0.18, 0.10); vsign.pixel_size = 0.0038; roof.add_child(vsign)
+	box(roof, Vector3(-w/2 + 0.55, 2.6, d/2 + 0.98), Vector3(0.62, 2.0, 0.07), Color(0.94, 0.89, 0.78))
+	# 室内暖光
 	var lamp := OmniLight3D.new(); lamp.position = Vector3(0, base + 2.5, 0)
 	lamp.light_color = Color(1.0, 0.78, 0.52); lamp.light_energy = 0.9; lamp.omni_range = 7.0
 	h.add_child(lamp)
@@ -449,7 +611,15 @@ func textured_box(pos: Vector3, size: Vector3, tex_path: String, uv_scale: float
 	m.albedo_color = tint
 	m.uv1_triplanar = true
 	m.uv1_scale = Vector3(uv_scale, uv_scale, uv_scale)
-	m.roughness = 1.0
+	m.roughness = 0.92
+	var base := tex_path.get_file().get_basename()
+	var npath := "res://assets/textures/" + base + "_normal.png"
+	if ResourceLoader.exists(npath):
+		m.normal_enabled = true; m.normal_texture = load(npath); m.normal_scale = 0.85
+	var rpath := "res://assets/textures/" + base + "_rough.png"
+	if ResourceLoader.exists(rpath):
+		m.roughness_texture = load(rpath)
+	m.metallic = 0.0; m.specular_mode = BaseMaterial3D.SPECULAR_SCHLICK_GGX
 	mi.material_override = m; mi.position = pos; add_child(mi); return mi
 
 # 模型房屋 + 国风匾额/灯笼/碰撞
@@ -480,8 +650,8 @@ func make_grass_field() -> void:
 	shader.code = """
 shader_type spatial;
 render_mode cull_disabled, diffuse_lambert, specular_disabled;
-uniform vec3 root_color : source_color = vec3(0.13, 0.32, 0.14);
-uniform vec3 tip_color : source_color = vec3(0.38, 0.64, 0.26);
+uniform vec3 root_color : source_color = vec3(0.10, 0.23, 0.11);
+uniform vec3 tip_color : source_color = vec3(0.29, 0.46, 0.22);
 uniform vec2 wind_dir = vec2(0.85, 0.35);
 uniform float wind_strength = 0.22;
 varying float v_h;
@@ -727,19 +897,19 @@ func refresh_bag() -> void:
 	if not bag_grid: return
 	for c in bag_grid.get_children(): c.queue_free()
 	for i in range(20):
-		var btn := Button.new(); btn.custom_minimum_size = Vector2(86, 86)
-		var st := StyleBoxFlat.new()
-		st.bg_color = Color(0.16, 0.13, 0.10, 0.95) if i != bag_sel else Color(0.45, 0.34, 0.16, 0.98)
-		st.border_color = Color(0.85, 0.72, 0.45, 0.9 if i == bag_sel else 0.4)
-		st.border_width_top = 2; st.border_width_bottom = 2; st.border_width_left = 2; st.border_width_right = 2
-		st.corner_radius_top_left = 10; st.corner_radius_top_right = 10; st.corner_radius_bottom_left = 10; st.corner_radius_bottom_right = 10
+		var btn := Button.new(); btn.custom_minimum_size = Vector2(70, 70)
+		btn.clip_text = true
+		btn.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+		var st := StyleBoxTexture.new(); st.texture = load("res://assets/ui/bag_slot.png")
+		st.texture_margin_left = 30; st.texture_margin_right = 30; st.texture_margin_top = 30; st.texture_margin_bottom = 30
+		st.modulate_color = Color(1.25, 1.12, 0.75) if i == bag_sel else Color(1, 1, 1)
 		btn.add_theme_stylebox_override("normal", st); btn.add_theme_stylebox_override("hover", st); btn.add_theme_stylebox_override("pressed", st)
 		if i < inventory.size() and int(inventory[i].count) > 0:
 			btn.text = "%s\n%s ×%d" % [inventory[i].icon, inventory[i].name, int(inventory[i].count)]
-			btn.add_theme_font_size_override("font_size", 15)
-			btn.add_theme_color_override("font_color", Color(0.97, 0.93, 0.82))
+			btn.add_theme_font_size_override("font_size", 14)
+			btn.add_theme_color_override("font_color", Color(0.32, 0.20, 0.12))
 		else:
-			btn.text = "·"; btn.add_theme_color_override("font_color", Color(0.4, 0.38, 0.33))
+			btn.text = "·"; btn.add_theme_color_override("font_color", Color(0.62, 0.55, 0.45))
 		var idx := i
 		btn.pressed.connect(func() -> void: bag_sel = idx; refresh_bag())
 		bag_grid.add_child(btn)
@@ -776,49 +946,234 @@ func bar_style(c: Color) -> StyleBoxFlat:
 	st.corner_radius_top_left = 7; st.corner_radius_top_right = 7; st.corner_radius_bottom_left = 7; st.corner_radius_bottom_right = 7
 	return st
 
+# ---------- 修仙UI素材(设计稿第三张: 卷轴宣纸/云纹金边/玉条/书法体) ----------
+var calli_font: FontFile
+func scroll_style(dark := false, margin := 64.0, cm_h := 72.0, cm_v := 76.0) -> StyleBoxTexture:
+	var st := StyleBoxTexture.new()
+	st.texture = load("res://assets/ui/scroll_dark.png" if dark else "res://assets/ui/scroll_panel.png")
+	st.texture_margin_left = margin; st.texture_margin_right = margin
+	st.texture_margin_top = margin; st.texture_margin_bottom = margin
+	st.content_margin_left = cm_h; st.content_margin_right = cm_h
+	st.content_margin_top = cm_v; st.content_margin_bottom = cm_v
+	return st
+
+func calli(l: Control, size: int, c := Color(0.30, 0.20, 0.12)) -> Control:
+	if not calli_font:
+		calli_font = FontFile.new()
+		calli_font.load_dynamic_font("res://assets/ui/calligraphy.ttf")
+	l.add_theme_font_override("font", calli_font)
+	l.add_theme_font_size_override("font_size", size)
+	l.add_theme_color_override("font_color", c)
+	l.add_theme_color_override("font_hover_color", c)
+	return l
+
+func jade_style(tex: String) -> StyleBoxTexture:
+	var st := StyleBoxTexture.new(); st.texture = load(tex)
+	st.texture_margin_left = 40; st.texture_margin_right = 40
+	st.texture_margin_top = 10; st.texture_margin_bottom = 10
+	return st
+
+# ---------- 远山: 噪声山脊网格(替代锥体堆山) ----------
+# 高度场山脊: t=0前坡脚 t=1后坡脚 山脊在t≈0.58; 大峰群+锐脊噪声+坡面细节
+func ridge_height(noise: FastNoiseLite, x: float, t: float, max_h: float, seed_v: int) -> float:
+	var profile := exp(-pow((t - 0.58) / 0.30, 2.0))
+	var peaks := 0.62 + 0.38 * noise.get_noise_2d(x * 0.011, seed_v * 0.37)
+	var ridge := 1.0 - absf(noise.get_noise_2d(x * 0.045, t * 3.0 + seed_v))
+	var detail := noise.get_noise_2d(x * 0.09, t * 6.0 - seed_v) * 0.10
+	return max_h * profile * (peaks * (0.72 + 0.28 * ridge) + detail * profile)
+
+# 一条山脊网格(本地坐标: x沿山脊, 前坡朝+z), 顶点色青黛渐变+可选雪顶
+func ridge_mesh(length: float, depth: float, max_h: float, seed_v: int,
+		c_low: Color, c_mid: Color, c_high: Color, snow: float) -> ArrayMesh:
+	var noise := FastNoiseLite.new()
+	noise.seed = seed_v; noise.noise_type = FastNoiseLite.TYPE_SIMPLEX; noise.frequency = 1.0
+	var nx := 120; var nz := 24
+	var heights := []
+	for iz in range(nz + 1):
+		var t := float(iz) / nz
+		var row := []
+		for ix in range(nx + 1):
+			var x := -length / 2 + length * float(ix) / nx
+			var h := ridge_height(noise, x, t, max_h, seed_v)
+			var end_fade := smoothstep(0.0, 0.10, float(ix) / nx) * smoothstep(1.0, 0.90, float(ix) / nx)
+			row.append(maxf(h * (0.25 + 0.75 * end_fade), -1.5))
+		heights.append(row)
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	for iz in range(nz):
+		for ix in range(nx):
+			var quad := [[ix, iz], [ix + 1, iz], [ix + 1, iz + 1], [ix, iz + 1]]
+			var idx := [0, 1, 2, 0, 2, 3] if (ix + iz) % 2 == 0 else [0, 1, 3, 1, 2, 3]
+			for k in idx:
+				var q: Array = quad[k]
+				var vx := -length / 2 + length * float(q[0]) / nx
+				var vz := depth / 2 - depth * float(q[1]) / nz
+				if q[0] > 0 and q[0] < nx and q[1] > 0 and q[1] < nz: # 顶点抖动破除网格感
+					vx += noise.get_noise_2d(q[0] * 3.1, q[1] * 7.7 + seed_v) * 1.2
+					vz += noise.get_noise_2d(q[0] * 5.3 - seed_v, q[1] * 2.9) * 1.0
+				var h: float = heights[q[1]][q[0]]
+				var hn := clampf(h / max_h, 0.0, 1.0)
+				var col := c_low.lerp(c_mid, smoothstep(0.05, 0.45, hn))
+				col = col.lerp(c_high, smoothstep(0.45, 0.85, hn))
+				if snow > 0.0:
+					col = col.lerp(Color(0.96, 0.97, 1.0), smoothstep(0.76, 0.95, hn) * snow)
+				var shade := 0.88 + 0.20 * noise.get_noise_2d(vx * 0.06, vz * 0.06 + seed_v * 2.0)
+				col = Color(col.r * shade, col.g * shade, col.b * shade)
+				# 顶点色按线性空间写入(与mat()的sRGB约定一致)
+				st.set_color(Color(pow(col.r, 2.2), pow(col.g, 2.2), pow(col.b, 2.2)))
+				st.add_vertex(Vector3(vx, h - 1.2, vz))
+	st.generate_normals()
+	return st.commit()
+
+func spawn_ridge(pos: Vector3, rot_y: float, length: float, depth: float, max_h: float,
+		seed_v: int, c_low: Color, c_mid: Color, c_high: Color, snow: float) -> void:
+	var mi := MeshInstance3D.new()
+	mi.mesh = ridge_mesh(length, depth, max_h, seed_v, c_low, c_mid, c_high, snow)
+	var m := StandardMaterial3D.new()
+	m.vertex_color_use_as_albedo = true
+	m.roughness = 1.0
+	m.specular_mode = BaseMaterial3D.SPECULAR_DISABLED
+	mi.material_override = m
+	mi.position = pos; mi.rotation.y = rot_y
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(mi)
+
+# 山腰云雾带: 半透明扁云片横贯山腰(云海层次)
+func cloud_band(pos: Vector3, r: float, alpha: float, rot_y := 0.0) -> void:
+	var mi := MeshInstance3D.new()
+	var sm := SphereMesh.new(); sm.radius = r; sm.height = r * 2.0
+	sm.radial_segments = 20; sm.rings = 8
+	mi.mesh = sm
+	var m := StandardMaterial3D.new()
+	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	m.albedo_color = Color(1.0, 0.97, 0.92, alpha)
+	m.no_depth_test = false
+	mi.material_override = m
+	mi.position = pos; mi.rotation.y = rot_y
+	mi.scale = Vector3(1.9, 0.14, 0.5)
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(mi)
+
+# PBR材质升级: 按材质名挂法线/粗糙度贴图(房屋木瓦石墙茅草, 树干)
+func apply_pbr(node: Node) -> void:
+	var maps := {"Wood": "wood", "WoodDark": "wood", "WoodLight": "wood",
+		"Tile": "tile", "TileDark": "tile", "Stone": "stone",
+		"Plaster": "plaster", "PlasterWarm": "plaster",
+		"Thatch": "thatch", "ThatchDark": "thatch", "Terracotta": "tile"}
+	if node is MeshInstance3D:
+		var mi := node as MeshInstance3D
+		if mi.mesh:
+			for i in range(mi.mesh.get_surface_count()):
+				var mat := mi.get_surface_override_material(i)
+				if mat == null: mat = mi.mesh.surface_get_material(i)
+				if mat is StandardMaterial3D:
+					var m := (mat as StandardMaterial3D).duplicate() as StandardMaterial3D
+					var key: String = maps.get(m.resource_name, "")
+					if key != "" and m.albedo_texture:
+						m.normal_enabled = true
+						m.normal_texture = load("res://assets/textures/" + key + "_normal.png")
+						m.normal_scale = 0.8
+						m.roughness_texture = load("res://assets/textures/" + key + "_rough.png")
+						m.roughness = 0.9; m.metallic = 0.0
+					elif m.resource_name in ["Gold", "LanternRed"]:
+						m.roughness = 0.45; m.metallic = 0.25
+					mi.set_surface_override_material(i, m)
+	for c in node.get_children(): apply_pbr(c)
+
 func _ready() -> void:
 	rng.seed = 20261222
+	# 场景建完后统一PBR升级(下一帧执行)
+	get_tree().process_frame.connect(func() -> void: apply_pbr(self), CONNECT_ONE_SHOT)
 	load_settings()
-	# 光照与天空: 傍晚暖阳 + 薄雾
+	# 光照与天空: 设计稿阳光氛围(暖阳+蓝天白云+远山薄雾+ACES)
 	var sun := DirectionalLight3D.new()
-	sun.rotation_degrees = Vector3(-42, -38, 0)
-	sun.light_color = Color(1.0, 0.90, 0.76); sun.light_energy = 0.95
+	sun.rotation_degrees = Vector3(-50, -42, 0)
+	sun.light_color = Color(1.0, 0.83, 0.60); sun.light_energy = 1.08
 	sun.shadow_enabled = true
+	sun.shadow_blur = 1.6
+	sun.shadow_opacity = 0.78
+	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
+	sun.directional_shadow_max_distance = 140.0
+	sun.directional_shadow_split_1 = 0.08
+	sun.directional_shadow_split_2 = 0.22
+	sun.directional_shadow_split_3 = 0.5
 	add_child(sun)
+	# 冷色补光(天空反弹, 不投影)让暗部透气不死黑
+	var fill := DirectionalLight3D.new()
+	fill.rotation_degrees = Vector3(-35, 130, 0)
+	fill.light_color = Color(0.62, 0.74, 0.92); fill.light_energy = 0.16
+	fill.shadow_enabled = false
+	add_child(fill)
 	var env := WorldEnvironment.new(); var e := Environment.new()
-	var sky := Sky.new(); var sm := ProceduralSkyMaterial.new()
-	sm.sky_top_color = Color(0.36, 0.58, 0.85); sm.sky_horizon_color = Color(0.92, 0.88, 0.78)
-	sm.ground_bottom_color = Color(0.42, 0.52, 0.42); sm.ground_horizon_color = Color(0.85, 0.84, 0.74)
-	sm.sun_angle_max = 18.0
-	sm.sky_energy_multiplier = 0.95
-	sm.ground_energy_multiplier = 0.4
-	sky.sky_material = sm; e.sky = sky
+	var sky := Sky.new(); var sm := PanoramaSkyMaterial.new()
+	sm.panorama = load("res://assets/textures/sky_hdri.png")
+	sm.energy_multiplier = 1.15
+	sky.sky_material = sm; sky.process_mode = Sky.PROCESS_MODE_AUTOMATIC
+	sky.radiance_size = Sky.RADIANCE_SIZE_256
+	e.sky = sky; e.sky_rotation = Vector3(0, deg_to_rad(35), 0)
 	e.background_mode = Environment.BG_SKY
 	e.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
-	e.ambient_light_energy = 0.32
-	e.fog_enabled = true; e.fog_light_color = Color(0.86, 0.88, 0.84)
-	e.fog_density = 0.0028
+	e.ambient_light_energy = 0.55
+	e.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
+	# 深度雾: 镇内通透, 远山云雾层次
+	e.fog_enabled = true
+	e.fog_mode = Environment.FOG_MODE_DEPTH
+	e.fog_light_color = Color(0.74, 0.81, 0.88)
+	e.fog_light_energy = 0.9
+	e.fog_sun_scatter = 0.35
+	e.fog_depth_begin = 75.0
+	e.fog_depth_end = 230.0
 	e.glow_enabled = true
-	e.glow_intensity = 0.35
+	e.glow_intensity = 0.55
+	e.glow_strength = 0.85
+	e.glow_bloom = 0.06
+	e.glow_blend_mode = Environment.GLOW_BLEND_MODE_SOFTLIGHT
 	e.adjustment_enabled = true
+	e.adjustment_brightness = 1.0
 	e.adjustment_saturation = 1.12
-	e.adjustment_contrast = 1.05
-	e.tonemap_mode = Environment.TONE_MAPPER_FILMIC
+	e.adjustment_contrast = 1.08
+	e.tonemap_mode = Environment.TONE_MAPPER_ACES
+	e.tonemap_exposure = 0.94
+	e.tonemap_white = 1.05
+	# AAA后处理: 接触阴影SSAO+间接光SSIL+体积雾+远景景深(Forward+)
+	e.ssao_enabled = true; e.ssao_radius = 1.4; e.ssao_intensity = 1.6
+	e.ssao_power = 1.35; e.ssao_detail = 0.6; e.ssao_horizon = 0.08
+	e.ssao_sharpness = 0.9; e.ssao_light_affect = 0.35; e.ssao_ao_channel_affect = 0.6
+	e.ssil_enabled = true; e.ssil_radius = 4.0; e.ssil_intensity = 0.85
+	e.ssil_normal_rejection = 1.0
+	e.volumetric_fog_enabled = true; e.volumetric_fog_density = 0.006
+	e.volumetric_fog_albedo = Color(0.82, 0.87, 0.92)
+	e.volumetric_fog_emission = Color(0.10, 0.11, 0.12)
+	e.volumetric_fog_anisotropy = 0.55; e.volumetric_fog_length = 160.0
+	e.volumetric_fog_sky_affect = 0.35
+	# 远景景深在相机CameraAttributesPractical上设置(见相机创建处)
+	e.set("glow_levels/1", 0.7); e.set("glow_levels/2", 0.5); e.set("glow_levels/3", 0.35)
 	env.environment = e; add_child(env)
+	# 环境反射探针: 镇中心捕获天空/建筑供水面与PBR反射
+	var probe := ReflectionProbe.new()
+	probe.size = Vector3(90, 30, 90); probe.position = Vector3(0, 8, 0)
+	probe.update_mode = ReflectionProbe.UPDATE_ONCE
+	probe.intensity = 0.85; probe.max_distance = 160.0
+	add_child(probe)
 
 	# 地面: 草地底 + 色块草坪
-	textured_box(Vector3(0, -0.5, 0), Vector3(160, 1, 160), "res://assets/textures/grass.jpg", 0.22, Color(0.72, 0.82, 0.62))
+	# 草地tint压暗降饱和(偏橄榄暖绿配暖阳), uv加密让贴图纹理变化更细
+	textured_box(Vector3(0, -0.5, 0), Vector3(160, 1, 160), "res://assets/textures/grass.jpg", 0.34, Color(0.39, 0.45, 0.33))
 	var ground := StaticBody3D.new(); var gcol := CollisionShape3D.new()
 	var gshape := BoxShape3D.new(); gshape.size = Vector3(160, 1, 160)
 	gcol.shape = gshape; gcol.position = Vector3(0, -0.5, 0); ground.add_child(gcol); add_child(ground)
 	# 石板路贴图(主路+横路)
-	var road := textured_box(Vector3(0, 0.035, -2), Vector3(6.6, 0.07, 88), "res://assets/textures/stone_path.jpg", 0.55, Color(0.62, 0.60, 0.56))
+	var road := textured_box(Vector3(0, 0.035, -2), Vector3(6.6, 0.07, 88), "res://assets/textures/stone.jpg", 0.42, Color(0.78, 0.77, 0.74))
 	road.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	var road2 := textured_box(Vector3(-6, 0.03, 0), Vector3(58, 0.06, 6.2), "res://assets/textures/stone_path.jpg", 0.55, Color(0.62, 0.60, 0.56))
+	var road2 := textured_box(Vector3(-6, 0.03, 0), Vector3(58, 0.06, 6.2), "res://assets/textures/stone.jpg", 0.42, Color(0.78, 0.77, 0.74))
 	road2.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
 	# 溪流 + 拱桥 + 岸石
-	box(self, Vector3(19, 0.04, 0), Vector3(5.6, 0.08, 110), Color(0.35, 0.62, 0.82), Vector3.ZERO, 0.12)
+	var water := box(self, Vector3(19, 0.04, 0), Vector3(5.6, 0.08, 110), Color(0.50, 0.72, 0.76))
+	var wsh := Shader.new()
+	wsh.code = "shader_type spatial; render_mode blend_mix, depth_prepass_alpha, specular_schlick_ggx; void fragment(){ float w1 = sin(UV.y * 220.0 - TIME * 1.6 + sin(UV.x * 40.0) * 2.0); float w2 = sin(UV.y * 90.0 + TIME * 0.9 + UV.x * 25.0); float foam = smoothstep(0.86, 0.99, w1 * 0.5 + w2 * 0.5); ALBEDO = mix(vec3(0.05, 0.22, 0.28), vec3(0.16, 0.42, 0.46), w2 * 0.5 + 0.5); ALBEDO = mix(ALBEDO, vec3(0.75), foam * 0.5); ALPHA = 0.92; ROUGHNESS = 0.06; SPECULAR = 0.85; METALLIC = 0.0; NORMAL = normalize(vec3(sin(UV.y*180.0-TIME*1.4)*0.14, 1.0, cos(UV.x*60.0+TIME)*0.14)); }"
+	var wmat := ShaderMaterial.new(); wmat.shader = wsh; water.material_override = wmat
 	for i in range(26):
 		var sz := -48.0 + i * 3.8
 		for sx in [15.9, 22.1]:
@@ -840,6 +1195,23 @@ func _ready() -> void:
 	enterable_house(10.5, -29, -PI / 2, "杂货铺", "herb", 7.0, 5.6)
 	enterable_house(-11, 24, PI / 2, "茶 馆", "inn", 7.0, 5.6)
 
+	# 设计稿街道: 桃花/红枫/石墙庭院/灯笼串
+	# 镇内行道树: 参数化生成完整树(桃/红枫/松/灵木)
+	spawn_tree("peach", -6.8, -19, 1.15); spawn_tree("peach", 6.8, -4, 1.0)
+	spawn_tree("peach", -6.8, 16, 1.05); spawn_tree("peach", 13.5, 20, 1.2)
+	spawn_tree("maple", 6.8, -21, 1.05); spawn_tree("maple", -6.8, -34, 1.1)
+	spawn_tree("maple", 13.8, -18, 1.15); spawn_tree("maple", -13.5, 32, 1.0)
+	spawn_tree("pine", -13.8, -38, 1.1); spawn_tree("pine", 14.2, 30, 1.0)
+	spawn_tree("ling", 15.0, 6, 0.95) # 溪边灵木
+	for wz in [-16.5, -6.0, 12.5, 19.0]:
+		stone_wall(-6.1, wz, 5.2, PI / 2); stone_wall(6.1, wz + 5.0, 5.2, PI / 2)
+	for lz in [-24.0, -10.0, 4.0, 18.0]:
+		lantern_string(-6.4, 6.4, lz)
+	# 溪边石灯笼/酒旗
+	for lz2 in [-14.0, 2.0, 16.0]:
+		box(self, Vector3(15.2, 0.45, lz2), Vector3(0.42, 0.9, 0.42), Color(0.62, 0.62, 0.60))
+		ball(self, Vector3(15.2, 1.08, lz2), 0.24, Color(1.0, 0.82, 0.52), Vector3(1, 0.9, 1), 0.8)
+		cone(self, Vector3(15.2, 1.45, lz2), 0.48, 0.4, Color(0.29, 0.42, 0.49), 4)
 	# 镇口牌坊(北端, 朝向玩家)
 	var gate := Node3D.new(); gate.position = Vector3(0, 0, -38); add_child(gate)
 	for sx in [-3.6, 3.6]:
@@ -849,6 +1221,11 @@ func _ready() -> void:
 	box(gate, Vector3(0, 6.55, 0), Vector3(8.6, 0.45, 0.6), WOOD_DARK)
 	box(gate, Vector3(0, 7.25, 0), Vector3(11.4, 0.18, 1.7), TILE, Vector3(0.10, 0, 0))
 	box(gate, Vector3(0, 6.08, 0.42), Vector3(4.6, 0.95, 0.12), Color(0.16, 0.24, 0.30))
+	box(gate, Vector3(0, 7.85, 0), Vector3(8.2, 0.16, 1.5), TILE, Vector3(0.10, 0, 0))
+	cyl(gate, Vector3(0, 8.05, 0), 0.16, 0.16, 8.4, TILE_DARK, Vector3(0, 0, PI / 2), 10)
+	for sx2 in [-3.6, 3.6]:
+		box(gate, Vector3(sx2, 0.55, 0.85), Vector3(0.85, 1.1, 0.85), Color(0.60, 0.60, 0.58))
+		ball(gate, Vector3(sx2, 1.35, 0.85), 0.34, Color(0.55, 0.58, 0.56), Vector3(1, 1.1, 1))
 	var gsign := Label3D.new(); gsign.text = "临 渊 镇"
 	gsign.position = Vector3(0, 6.08, 0.52); gsign.font_size = 160
 	gsign.modulate = Color(0.98, 0.88, 0.58); gsign.pixel_size = 0.0048
@@ -885,15 +1262,8 @@ func _ready() -> void:
 		else:
 			box(self, Vector3(bx, 0.42, bz), Vector3(0.85, 0.85, 0.85), Color(0.62, 0.47, 0.30), Vector3(0, rng.randf(), 0))
 
-	# 竹林(西) + 松树 + 花草
-	for i in range(90):
-		bamboo(rng.randf_range(-44, -17), rng.randf_range(-44, 40), rng.randf_range(5.5, 9.0))
-	# 导入模型树木(松/阔叶混种)
-	var tree_models := ["pine_tree", "pine_tree_tall", "broadleaf_tree", "broadleaf_tree_large"]
-	for i in range(34):
-		var px := rng.randf_range(-46, 46); var pz := rng.randf_range(-46, 42)
-		if abs(px) < 8 or abs(pz) < 5 or abs(px - 19) < 5: continue
-		spawn_model(tree_models[i % 4], Vector3(px, 0, pz), rng.randf() * TAU, rng.randf_range(0.5, 0.85))
+	# 镇外森林: 参数化树MultiMesh成片(西竹林/北松林/溪东枫桃)+远景billboard
+	make_forest()
 	# 灌木/岩石/芦苇/草丛模型散布
 	for i in range(46):
 		var bx2 := rng.randf_range(-40, 40); var bz2 := rng.randf_range(-42, 38)
@@ -904,9 +1274,6 @@ func _ready() -> void:
 		spawn_model("reeds", Vector3(16.1 + (i % 2) * 5.8 + rng.randf_range(-0.3, 0.3), 0, -42 + i * 3.9), rng.randf() * TAU, rng.randf_range(0.9, 1.5))
 	spawn_model("rock_large", Vector3(-15, 0.4, -34), 0.7, 1.0)
 	spawn_model("rock_large", Vector3(26, 0.4, 18), 2.1, 0.8)
-	for gz in [-18.0, 14.0]:
-		spawn_model("farm_gate", Vector3(-6.2, 0.3, gz), PI / 2, 0.9)
-		spawn_model("farm_gate", Vector3(6.2, 0.3, gz + 8.0), -PI / 2, 0.9)
 	make_grass_field()
 	for i in range(130):
 		var fx := rng.randf_range(-30, 30); var fz := rng.randf_range(-42, 38)
@@ -915,37 +1282,52 @@ func _ready() -> void:
 		ball(self, Vector3(fx, 0.22, fz), 0.11, cols[i % 4])
 		cyl(self, Vector3(fx, 0.10, fz), 0.02, 0.02, 0.22, Color(0.32, 0.58, 0.34), Vector3.ZERO, 6)
 
-	# 远山三层 + 云海 + 山顶塔
-	var layers := [
-		{"z": -78.0, "c": Color(0.30, 0.48, 0.48), "h": 30.0},
-		{"z": -96.0, "c": Color(0.40, 0.56, 0.64), "h": 42.0},
-		{"z": -118.0, "c": Color(0.52, 0.66, 0.76), "h": 56.0},
-	]
-	for li in range(layers.size()):
-		var L: Dictionary = layers[li]
-		for i in range(8):
-			var mx := -84.0 + i * 24.0 + li * 7.0
-			var mh: float = L.h * rng.randf_range(0.75, 1.2)
-			cone(self, Vector3(mx, mh / 2 - 1, L.z), rng.randf_range(17, 25), mh, L.c, 7)
-			if li == 2:
-				cone(self, Vector3(mx, mh - mh * 0.11 - 1, L.z), 4.6, mh * 0.22, Color(0.97, 0.98, 1.0), 7)
-	for sx in [-72.0, 74.0]:
-		cone(self, Vector3(sx, 16, -30), 26, 36, Color(0.46, 0.62, 0.60), 7)
-		cone(self, Vector3(sx, 10, 26), 22, 24, Color(0.40, 0.58, 0.46), 7)
-	# 宝塔剪影
-	var pag := Node3D.new(); pag.position = Vector3(34, 13.5, -76); add_child(pag)
+	# 远山: 三层噪声山脊(近深远淡)+东西南环山+山腰云海带+山顶塔
+	spawn_ridge(Vector3(0, 0, -82), 0.0, 340, 48, 33, 101,
+		Color(0.12, 0.30, 0.27), Color(0.17, 0.38, 0.39), Color(0.33, 0.51, 0.54), 0.0)
+	spawn_ridge(Vector3(-14, 0, -108), 0.0, 420, 58, 49, 202,
+		Color(0.23, 0.41, 0.45), Color(0.31, 0.51, 0.59), Color(0.49, 0.64, 0.73), 0.25)
+	spawn_ridge(Vector3(10, 0, -138), 0.0, 500, 72, 66, 303,
+		Color(0.35, 0.51, 0.61), Color(0.45, 0.61, 0.73), Color(0.65, 0.77, 0.87), 0.9)
+	spawn_ridge(Vector3(-102, 0, -10), PI / 2, 340, 52, 30, 404,
+		Color(0.17, 0.35, 0.32), Color(0.25, 0.44, 0.45), Color(0.42, 0.57, 0.60), 0.1)
+	spawn_ridge(Vector3(104, 0, -6), -PI / 2, 340, 52, 28, 505,
+		Color(0.17, 0.35, 0.32), Color(0.25, 0.44, 0.45), Color(0.42, 0.57, 0.60), 0.1)
+	spawn_ridge(Vector3(0, 0, 112), PI, 380, 54, 24, 606,
+		Color(0.18, 0.36, 0.31), Color(0.27, 0.45, 0.44), Color(0.44, 0.58, 0.59), 0.0)
+	# 云海带: 横贯近/中山腰, 错落两层
+	for i in range(9):
+		cloud_band(Vector3(-120.0 + i * 30.0 + rng.randf_range(-6, 6), rng.randf_range(11.0, 15.5),
+			-84.0 + rng.randf_range(-4, 4)), rng.randf_range(10, 16), rng.randf_range(0.45, 0.6))
+	for i in range(7):
+		cloud_band(Vector3(-110.0 + i * 36.0 + rng.randf_range(-8, 8), rng.randf_range(16, 21),
+			-112.0 + rng.randf_range(-5, 5)), rng.randf_range(13, 19), rng.randf_range(0.4, 0.55))
+	for i in range(4):
+		cloud_band(Vector3(-96.0 + rng.randf_range(-4, 4), rng.randf_range(10, 15), -70.0 + i * 42.0),
+			rng.randf_range(10, 14), 0.4, PI / 2)
+		cloud_band(Vector3(98.0 + rng.randf_range(-4, 4), rng.randf_range(10, 15), -66.0 + i * 42.0),
+			rng.randf_range(10, 14), 0.4, PI / 2)
+	# 宝塔剪影: 塔基高度按近山山脊高度函数落在山坡上(不悬空不埋没)
+	var pag_noise := FastNoiseLite.new()
+	pag_noise.seed = 101; pag_noise.noise_type = FastNoiseLite.TYPE_SIMPLEX; pag_noise.frequency = 1.0
+	var pag_t := 0.5 - (-76.0 - (-82.0)) / 48.0 # 塔位z=-76在近山本地深度参数
+	var pag_y := ridge_height(pag_noise, 34.0, pag_t, 33.0, 101) - 1.6
+	var pag := Node3D.new(); pag.position = Vector3(34, pag_y, -76); add_child(pag)
+	box(pag, Vector3(0, -0.8, 0), Vector3(8.5, 2.2, 8.5), Color(0.42, 0.44, 0.42)) # 石台基座
 	for i in range(5):
 		var pw := 5.2 - i * 0.8
 		box(pag, Vector3(0, i * 2.6, 0), Vector3(pw, 2.2, pw), Color(0.55, 0.42, 0.36))
 		box(pag, Vector3(0, i * 2.6 + 1.35, 0), Vector3(pw + 1.7, 0.35, pw + 1.7), TILE_DARK)
 	cyl(pag, Vector3(0, 14.2, 0), 0.05, 0.3, 2.6, GOLD, Vector3.ZERO, 8)
 	# 云
-	for i in range(16):
-		var cx := rng.randf_range(-85, 85); var cy := rng.randf_range(24, 40); var cz := rng.randf_range(-105, -55)
-		var cloud := Node3D.new(); cloud.position = Vector3(cx, cy, cz); add_child(cloud)
-		for j in range(4):
-			var puff := ball(cloud, Vector3(j * 2.6 - 4.0, rng.randf_range(-0.4, 0.5), rng.randf_range(-0.8, 0.8)),
-				rng.randf_range(1.8, 3.0), Color(1, 1, 1), Vector3(1.5, 0.45, 1), 0.65)
+	for i in range(22):
+		var ca := rng.randf() * TAU; var cr := rng.randf_range(70, 125)
+		var cloud := Node3D.new()
+		cloud.position = Vector3(cos(ca) * cr, rng.randf_range(30, 48), sin(ca) * cr - 18)
+		cloud.rotation.y = rng.randf() * TAU; add_child(cloud)
+		for j in range(6):
+			var puff := ball(cloud, Vector3(j * 3.4 - 8.5 + rng.randf_range(-1, 1), rng.randf_range(-0.7, 1.1), rng.randf_range(-1.6, 1.6)),
+				rng.randf_range(2.6, 4.6), Color(1.0, 0.98, 0.94), Vector3(1.6, 0.42, 1), 0.85)
 			puff.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
 	# 玩家: 白衣背剑修士
@@ -957,6 +1339,11 @@ func _ready() -> void:
 	make_huohuo()
 	var cam_pivot := Node3D.new(); cam_pivot.name = "CamPivot"; cam_pivot.position.y = 1.65; player.add_child(cam_pivot)
 	var cam := Camera3D.new(); cam.position = Vector3(0, 2.1, 7.4); cam.rotation_degrees.x = -14
+	var ca := CameraAttributesPractical.new()
+	ca.dof_blur_far_enabled = true; ca.dof_blur_far_distance = 85.0
+	ca.dof_blur_far_transition = 45.0; ca.dof_blur_amount = 0.04
+	ca.auto_exposure_enabled = true; ca.auto_exposure_scale = 0.42
+	cam.attributes = ca
 	cam_pivot.add_child(cam)
 
 	# NPC: 各有衣色与道具
@@ -1002,109 +1389,131 @@ func _ready() -> void:
 		npcs.append({"node": n, "parts": parts, "name": def.name, "line": def.line,
 			"hear": def.hear, "quest": def.quest, "t": rng.randf() * 10.0, "home": def.pos, "prev": def.pos})
 
-	# UI
+	# UI(设计稿第三张: 左上圆头像金框+玉条 / 右上圆小地图 / 右侧卷轴任务 / 乾坤袋 / 底部技能栏)
 	var layer := CanvasLayer.new(); add_child(layer)
-	var panel := PanelContainer.new(); panel.position = Vector2(20, 16); layer.add_child(panel)
-	var style := StyleBoxFlat.new()
-	style.bg_color = Color(0.09, 0.13, 0.17, 0.66)
-	style.border_color = Color(0.85, 0.72, 0.45, 0.5)
-	style.border_width_left = 3; style.corner_radius_top_left = 10
-	style.corner_radius_top_right = 10; style.corner_radius_bottom_left = 10; style.corner_radius_bottom_right = 10
-	style.content_margin_left = 16; style.content_margin_right = 16
-	style.content_margin_top = 10; style.content_margin_bottom = 10
-	panel.add_theme_stylebox_override("panel", style)
-	label = Label.new()
-	label.text = "青云山脚 · 临渊镇\nWASD移动 · 鼠标转视角 · Shift疾跑 · F对话 · B背包 · G逗火火 · Esc设置"
-	label.add_theme_font_size_override("font_size", 21)
-	label.add_theme_color_override("font_color", Color(0.97, 0.94, 0.86))
-
-	panel.add_child(label)
-	# HUD: 境界+气血/灵力条
-	var hud := PanelContainer.new(); hud.position = Vector2(20, 108); layer.add_child(hud)
-	var hstyle := StyleBoxFlat.new(); hstyle.bg_color = Color(0.09, 0.13, 0.17, 0.62)
-	hstyle.corner_radius_top_left = 12; hstyle.corner_radius_top_right = 12; hstyle.corner_radius_bottom_left = 12; hstyle.corner_radius_bottom_right = 12
-	hstyle.border_color = Color(0.85, 0.72, 0.45, 0.5); hstyle.border_width_left = 3
-	hstyle.content_margin_left = 16; hstyle.content_margin_right = 16; hstyle.content_margin_top = 10; hstyle.content_margin_bottom = 12
-	hud.add_theme_stylebox_override("panel", hstyle)
-	var hv := VBoxContainer.new(); hv.add_theme_constant_override("separation", 6); hud.add_child(hv)
-	var realm := Label.new(); realm.text = "少侠 · 炼气三层"
-	realm.add_theme_font_size_override("font_size", 20); realm.add_theme_color_override("font_color", Color(0.96, 0.84, 0.55)); hv.add_child(realm)
+	# 左上: 头像+名牌+气血灵力玉条
+	var portrait := TextureRect.new()
+	portrait.texture = load("res://assets/ui/portrait.png")
+	portrait.position = Vector2(14, 10); portrait.custom_minimum_size = Vector2(112, 112); portrait.size = Vector2(112, 112)
+	portrait.expand_mode = TextureRect.EXPAND_IGNORE_SIZE; portrait.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+	layer.add_child(portrait)
+	var nameplate := PanelContainer.new(); nameplate.position = Vector2(8, 122); nameplate.size = Vector2(150, 54)
+	var np_style := StyleBoxFlat.new(); np_style.bg_color = Color(0.13, 0.11, 0.09, 0.88)
+	np_style.corner_radius_top_left = 10; np_style.corner_radius_top_right = 10; np_style.corner_radius_bottom_left = 10; np_style.corner_radius_bottom_right = 10
+	np_style.border_color = Color(0.85, 0.68, 0.38, 0.9); np_style.border_width_top = 2; np_style.border_width_bottom = 2; np_style.border_width_left = 2; np_style.border_width_right = 2
+	nameplate.add_theme_stylebox_override("panel", np_style); layer.add_child(nameplate)
+	var realm := Label.new(); realm.text = "少侠\n炼气三层"; realm.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	calli(realm, 21, Color(0.96, 0.86, 0.58)); nameplate.add_child(realm)
 	hp_bar = ProgressBar.new(); hp_bar.min_value = 0; hp_bar.max_value = hp_max; hp_bar.value = hp
-	hp_bar.custom_minimum_size = Vector2(260, 20); hp_bar.show_percentage = false
-	hp_bar.add_theme_stylebox_override("background", bar_style(Color(0.25, 0.12, 0.12, 0.9)))
-	hp_bar.add_theme_stylebox_override("fill", bar_style(Color(0.82, 0.28, 0.24)))
-	hv.add_child(hp_bar)
-	hp_text = Label.new(); hp_text.add_theme_font_size_override("font_size", 15)
-	hp_text.add_theme_color_override("font_color", Color(0.98, 0.85, 0.80)); hv.add_child(hp_text)
+	hp_bar.position = Vector2(138, 26); hp_bar.size = Vector2(330, 30); hp_bar.show_percentage = false
+	hp_bar.add_theme_stylebox_override("background", bar_style(Color(0.20, 0.10, 0.10, 0.85)))
+	hp_bar.add_theme_stylebox_override("fill", jade_style("res://assets/ui/jade_bar_red.png"))
+	layer.add_child(hp_bar)
+	hp_text = Label.new(); hp_text.position = Vector2(158, 29); hp_text.size = Vector2(300, 26)
+	hp_text.add_theme_font_size_override("font_size", 17); hp_text.add_theme_color_override("font_color", Color(1, 0.96, 0.90))
+	hp_text.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.8)); hp_text.add_theme_constant_override("shadow_offset_x", 1); hp_text.add_theme_constant_override("shadow_offset_y", 1)
+	layer.add_child(hp_text)
 	mp_bar = ProgressBar.new(); mp_bar.min_value = 0; mp_bar.max_value = mp_max; mp_bar.value = mp
-	mp_bar.custom_minimum_size = Vector2(260, 16); mp_bar.show_percentage = false
-	mp_bar.add_theme_stylebox_override("background", bar_style(Color(0.10, 0.16, 0.28, 0.9)))
-	mp_bar.add_theme_stylebox_override("fill", bar_style(Color(0.30, 0.58, 0.92)))
-	hv.add_child(mp_bar)
-	mp_text = Label.new(); mp_text.add_theme_font_size_override("font_size", 15)
-	mp_text.add_theme_color_override("font_color", Color(0.82, 0.90, 1.0)); hv.add_child(mp_text)
+	mp_bar.position = Vector2(138, 64); mp_bar.size = Vector2(300, 26); mp_bar.show_percentage = false
+	mp_bar.add_theme_stylebox_override("background", bar_style(Color(0.08, 0.13, 0.24, 0.85)))
+	mp_bar.add_theme_stylebox_override("fill", jade_style("res://assets/ui/jade_bar_blue.png"))
+	layer.add_child(mp_bar)
+	mp_text = Label.new(); mp_text.position = Vector2(158, 66); mp_text.size = Vector2(270, 24)
+	mp_text.add_theme_font_size_override("font_size", 16); mp_text.add_theme_color_override("font_color", Color(0.92, 0.97, 1.0))
+	mp_text.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.8)); mp_text.add_theme_constant_override("shadow_offset_x", 1); mp_text.add_theme_constant_override("shadow_offset_y", 1)
+	layer.add_child(mp_text)
 	refresh_hud()
-	# 任务追踪(右上)
-	var quest := PanelContainer.new(); quest.set_anchors_preset(Control.PRESET_TOP_RIGHT)
-	quest.position = Vector2(-318, 70); quest.size = Vector2(298, 104); layer.add_child(quest)
-	var qstyle := StyleBoxFlat.new(); qstyle.bg_color = Color(0.10, 0.12, 0.16, 0.66)
-	qstyle.corner_radius_top_left = 12; qstyle.corner_radius_top_right = 12; qstyle.corner_radius_bottom_left = 12; qstyle.corner_radius_bottom_right = 12
-	qstyle.border_color = Color(0.85, 0.72, 0.45, 0.55); qstyle.border_width_right = 3
-	qstyle.content_margin_left = 16; qstyle.content_margin_right = 16; qstyle.content_margin_top = 10; qstyle.content_margin_bottom = 10
-	quest.add_theme_stylebox_override("panel", qstyle)
-	var qlabel := Label.new()
-	qlabel.text = "◆ 主线 · 初入临渊\n去山门驿看青云门告示\n◆ 支线 · 采三株凝血草给药铺"
-	qlabel.add_theme_font_size_override("font_size", 17); qlabel.add_theme_color_override("font_color", Color(0.97, 0.93, 0.82))
-	quest.add_child(qlabel)
-	# 小地图(右上圆角, 房子/溪流/NPC/玩家)
+	# 操作提示三行短句, 宽度收在技能栏(居中640宽)左侧之外, 不被压住
+	label = Label.new(); label.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
+	label.position = Vector2(14, -94); label.size = Vector2(300, 80)
+	label.text = "青云山脚 临渊镇\nWASD移动 鼠标视角 Shift疾跑\nF对话 B背包 G逗火火 Esc设置"
+	calli(label, 15, Color(0.98, 0.94, 0.84))
+	label.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.85))
+	label.add_theme_constant_override("shadow_offset_x", 2); label.add_theme_constant_override("shadow_offset_y", 2)
+	layer.add_child(label)
+	# 右上圆形小地图(水墨金环)
 	var mmap := PanelContainer.new(); mmap.set_anchors_preset(Control.PRESET_TOP_RIGHT)
-	mmap.position = Vector2(-196, 186); mmap.size = Vector2(176, 176); layer.add_child(mmap)
-	var mstyle := StyleBoxFlat.new(); mstyle.bg_color = Color(0.16, 0.28, 0.22, 0.82)
-	mstyle.corner_radius_top_left = 88; mstyle.corner_radius_top_right = 88; mstyle.corner_radius_bottom_left = 88; mstyle.corner_radius_bottom_right = 88
-	mstyle.border_color = Color(0.85, 0.72, 0.45, 0.85)
-	mstyle.border_width_top = 3; mstyle.border_width_bottom = 3; mstyle.border_width_left = 3; mstyle.border_width_right = 3
+	mmap.position = Vector2(-196, 12); mmap.size = Vector2(184, 184); layer.add_child(mmap)
+	var mstyle := StyleBoxFlat.new(); mstyle.bg_color = Color(0.85, 0.88, 0.78, 0.92)
+	mstyle.corner_radius_top_left = 92; mstyle.corner_radius_top_right = 92; mstyle.corner_radius_bottom_left = 92; mstyle.corner_radius_bottom_right = 92
 	mmap.add_theme_stylebox_override("panel", mstyle)
-	var mroot := Control.new(); mroot.size = Vector2(176, 176); mmap.add_child(mroot)
-	var river := ColorRect.new(); river.color = Color(0.35, 0.62, 0.85, 0.9)
-	river.position = Vector2(122, 14); river.size = Vector2(9, 148); mroot.add_child(river)
-	var mroad := ColorRect.new(); mroad.color = Color(0.82, 0.78, 0.68, 0.9)
-	mroad.position = Vector2(82, 10); mroad.size = Vector2(12, 156); mroot.add_child(mroad)
+	var mroot := Control.new(); mroot.size = Vector2(184, 184); mmap.add_child(mroot)
+	var mriver := ColorRect.new(); mriver.color = Color(0.42, 0.68, 0.78, 0.95)
+	mriver.position = Vector2(128, 16); mriver.size = Vector2(10, 152); mroot.add_child(mriver)
+	var mroad := ColorRect.new(); mroad.color = Color(0.80, 0.74, 0.62, 0.95)
+	mroad.position = Vector2(86, 12); mroad.size = Vector2(13, 160); mroot.add_child(mroad)
 	for hp2 in [Vector2(-10.5,-11),Vector2(10.5,-13),Vector2(-11,7),Vector2(10.5,11),Vector2(-10.5,-27),Vector2(10.5,-29),Vector2(-11,24)]:
-		var dot := ColorRect.new(); dot.color = Color(0.96, 0.80, 0.45)
-		dot.size = Vector2(10, 10); dot.position = Vector2(88 + hp2.x * 1.55 - 5, 88 + hp2.y * 1.55 - 5); mroot.add_child(dot)
+		var dot := ColorRect.new(); dot.color = Color(0.55, 0.38, 0.24)
+		dot.size = Vector2(11, 11); dot.position = Vector2(92 + hp2.x * 1.55 - 5, 92 + hp2.y * 1.55 - 5); mroot.add_child(dot)
 	for n in npcs:
-		var nd := ColorRect.new(); nd.color = Color(0.55, 0.95, 0.65); nd.size = Vector2(6, 6); mroot.add_child(nd)
+		var nd := ColorRect.new(); nd.color = Color(0.25, 0.62, 0.35); nd.size = Vector2(6, 6); mroot.add_child(nd)
 		minimap_dots.append(nd)
-	minimap_player = ColorRect.new(); minimap_player.color = Color(1.0, 0.45, 0.35)
+	minimap_player = ColorRect.new(); minimap_player.color = Color(0.85, 0.25, 0.18)
 	minimap_player.size = Vector2(9, 9); mroot.add_child(minimap_player)
-	var north := Label.new(); north.text = "北"; north.position = Vector2(80, 4)
-	north.add_theme_font_size_override("font_size", 16); north.add_theme_color_override("font_color", Color(1, 0.95, 0.8)); mroot.add_child(north)
+	var ring := TextureRect.new(); ring.texture = load("res://assets/ui/minimap_ring.png")
+	ring.position = Vector2(-8, -8); ring.custom_minimum_size = Vector2(200, 200); ring.size = Vector2(200, 200)
+	ring.expand_mode = TextureRect.EXPAND_IGNORE_SIZE; ring.stretch_mode = TextureRect.STRETCH_SCALE
+	ring.mouse_filter = Control.MOUSE_FILTER_IGNORE; mroot.add_child(ring)
+	var north := Label.new(); north.text = "北"; north.position = Vector2(84, 2)
+	calli(north, 18, Color(0.45, 0.22, 0.14)); mroot.add_child(north)
+	# 右侧卷轴任务
+	var quest := PanelContainer.new(); quest.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	quest.position = Vector2(-322, 208); quest.size = Vector2(310, 238); layer.add_child(quest)
+	quest.add_theme_stylebox_override("panel", scroll_style(false, 56, 40, 52))
+	var qv := VBoxContainer.new(); qv.add_theme_constant_override("separation", 4); quest.add_child(qv)
+	var qtitle := Label.new(); qtitle.text = "任 务"; qtitle.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	calli(qtitle, 27); qv.add_child(qtitle)
+	var qlabel := Label.new()
+	qlabel.text = "【主线】初入临渊\n去山门驿看青云门告示\n【支线】采三株凝血草给药铺"
+	qlabel.add_theme_font_size_override("font_size", 17); qlabel.add_theme_color_override("font_color", Color(0.34, 0.24, 0.16))
+	qv.add_child(qlabel)
 	toast_label = Label.new(); toast_label.set_anchors_preset(Control.PRESET_CENTER_TOP)
 	toast_label.position = Vector2(-200, 90); toast_label.size = Vector2(400, 40)
 	toast_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	toast_label.add_theme_font_size_override("font_size", 24); toast_label.add_theme_color_override("font_color", Color(1, 0.92, 0.70))
+	calli(toast_label, 26, Color(1, 0.92, 0.70))
+	toast_label.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.8))
 	toast_label.visible = false; layer.add_child(toast_label)
-	# 背包(B键): 国风格子
-	bag_panel = PanelContainer.new(); bag_panel.set_anchors_preset(Control.PRESET_CENTER)
-	bag_panel.position = Vector2(-330, -300); bag_panel.size = Vector2(660, 600); bag_panel.visible = false
-	var bstyle := StyleBoxFlat.new(); bstyle.bg_color = Color(0.13, 0.11, 0.09, 0.96)
-	bstyle.corner_radius_top_left = 18; bstyle.corner_radius_top_right = 18; bstyle.corner_radius_bottom_left = 18; bstyle.corner_radius_bottom_right = 18
-	bstyle.border_color = Color(0.85, 0.72, 0.45, 0.9)
-	bstyle.border_width_top = 2; bstyle.border_width_bottom = 2; bstyle.border_width_left = 2; bstyle.border_width_right = 2
-	bstyle.content_margin_left = 26; bstyle.content_margin_right = 26; bstyle.content_margin_top = 20; bstyle.content_margin_bottom = 20
-	bag_panel.add_theme_stylebox_override("panel", bstyle); layer.add_child(bag_panel)
-	var bv := VBoxContainer.new(); bv.add_theme_constant_override("separation", 14); bag_panel.add_child(bv)
-	var btitle := Label.new(); btitle.text = "乾 坤 袋 · 背 包  (B 关闭)"
-	btitle.add_theme_font_size_override("font_size", 28); btitle.add_theme_color_override("font_color", Color(0.96, 0.82, 0.52))
-	btitle.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER; bv.add_child(btitle)
+	# 底部技能栏(深底金边格子+中央道珠)
+	var skillbar := HBoxContainer.new(); skillbar.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
+	skillbar.position = Vector2(-320, -86); skillbar.size = Vector2(640, 72)
+	skillbar.add_theme_constant_override("separation", 8); layer.add_child(skillbar)
+	var skill_defs := [["剑", Color(0.30, 0.45, 0.75)], ["雷", Color(0.45, 0.30, 0.70)], ["莲", Color(0.25, 0.55, 0.70)], ["扇", Color(0.75, 0.55, 0.30)], ["道", Color(0.20, 0.55, 0.62)], ["火", Color(0.80, 0.32, 0.20)], ["木", Color(0.30, 0.62, 0.35)], ["符", Color(0.65, 0.40, 0.55)], ["丹", Color(0.72, 0.45, 0.25)]]
+	for i in range(skill_defs.size()):
+		var sb := Button.new(); sb.text = str(skill_defs[i][0]) + "\n" + str(i + 1)
+		sb.custom_minimum_size = Vector2(62, 68) if i != 4 else Vector2(74, 74)
+		var ss := StyleBoxFlat.new(); ss.bg_color = skill_defs[i][1]
+		ss.corner_radius_top_left = 12; ss.corner_radius_top_right = 12; ss.corner_radius_bottom_left = 12; ss.corner_radius_bottom_right = 12
+		if i == 4:
+			ss.corner_radius_top_left = 37; ss.corner_radius_top_right = 37; ss.corner_radius_bottom_left = 37; ss.corner_radius_bottom_right = 37
+		ss.border_color = Color(0.85, 0.68, 0.38, 0.95)
+		ss.border_width_top = 2; ss.border_width_bottom = 2; ss.border_width_left = 2; ss.border_width_right = 2
+		sb.add_theme_stylebox_override("normal", ss); sb.add_theme_stylebox_override("hover", ss); sb.add_theme_stylebox_override("pressed", ss)
+		calli(sb, 24, Color(1, 0.97, 0.90))
+		skillbar.add_child(sb)
+	# 乾坤袋(B键): 右侧卷轴面板+分类页签+格子
+	bag_panel = PanelContainer.new(); bag_panel.set_anchors_preset(Control.PRESET_CENTER_RIGHT)
+	bag_panel.position = Vector2(-668, -310); bag_panel.size = Vector2(640, 620); bag_panel.visible = false
+	bag_panel.add_theme_stylebox_override("panel", scroll_style(false, 60, 56, 54)); layer.add_child(bag_panel)
+	var bv := VBoxContainer.new(); bv.add_theme_constant_override("separation", 10); bag_panel.add_child(bv)
+	var btitle := Label.new(); btitle.text = "乾 坤 袋"
+	btitle.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	calli(btitle, 34); bv.add_child(btitle)
+	var tabs := HBoxContainer.new(); tabs.add_theme_constant_override("separation", 6); bv.add_child(tabs)
+	for tn in ["全部", "丹药", "材料", "法宝", "装备", "杂物"]:
+		var tb := Button.new(); tb.text = tn; tb.custom_minimum_size = Vector2(80, 38)
+		var ts := StyleBoxFlat.new(); ts.bg_color = Color(0.92, 0.86, 0.72, 0.95)
+		ts.corner_radius_top_left = 8; ts.corner_radius_top_right = 8; ts.corner_radius_bottom_left = 8; ts.corner_radius_bottom_right = 8
+		ts.border_color = Color(0.72, 0.58, 0.36, 0.8); ts.border_width_bottom = 2
+		tb.add_theme_stylebox_override("normal", ts); tb.add_theme_stylebox_override("hover", ts); tb.add_theme_stylebox_override("pressed", ts)
+		calli(tb, 19); tabs.add_child(tb)
 	bag_grid = GridContainer.new(); bag_grid.columns = 5
-	bag_grid.add_theme_constant_override("h_separation", 10); bag_grid.add_theme_constant_override("v_separation", 10)
+	bag_grid.add_theme_constant_override("h_separation", 8); bag_grid.add_theme_constant_override("v_separation", 8)
 	bv.add_child(bag_grid)
 	bag_detail = Label.new(); bag_detail.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	bag_detail.add_theme_font_size_override("font_size", 19); bag_detail.add_theme_color_override("font_color", Color(0.96, 0.93, 0.85))
-	bag_detail.custom_minimum_size = Vector2(600, 64); bv.add_child(bag_detail)
+	bag_detail.add_theme_font_size_override("font_size", 18); bag_detail.add_theme_color_override("font_color", Color(0.34, 0.24, 0.16))
+	bag_detail.custom_minimum_size = Vector2(520, 44); bv.add_child(bag_detail)
 	bag_use_btn = Button.new(); bag_use_btn.text = "使 用"
-	bag_use_btn.custom_minimum_size = Vector2(200, 48); bag_use_btn.add_theme_font_size_override("font_size", 21)
+	bag_use_btn.custom_minimum_size = Vector2(200, 46); calli(bag_use_btn, 22)
 	bag_use_btn.pressed.connect(func() -> void: use_selected()); bv.add_child(bag_use_btn)
 
 	# 设置页面(Esc打开): 鼠标灵敏度滑杆, 保存到user://settings.cfg
@@ -1112,26 +1521,19 @@ func _ready() -> void:
 	settings_panel.set_anchors_preset(Control.PRESET_CENTER)
 	settings_panel.position = Vector2(-210, -195); settings_panel.size = Vector2(420, 390)
 	settings_panel.visible = false
-	var sstyle := StyleBoxFlat.new()
-	sstyle.bg_color = Color(0.12, 0.16, 0.20, 0.95)
-	sstyle.corner_radius_top_left = 14; sstyle.corner_radius_top_right = 14
-	sstyle.corner_radius_bottom_left = 14; sstyle.corner_radius_bottom_right = 14
-	sstyle.content_margin_left = 28; sstyle.content_margin_right = 28
-	sstyle.content_margin_top = 24; sstyle.content_margin_bottom = 24
-	settings_panel.add_theme_stylebox_override("panel", sstyle)
+	settings_panel.add_theme_stylebox_override("panel", scroll_style(false, 56, 64, 68))
 	layer.add_child(settings_panel)
 	var vbox := VBoxContainer.new()
 	vbox.add_theme_constant_override("separation", 18)
 	settings_panel.add_child(vbox)
 	var title := Label.new(); title.text = "设 置"
-	title.add_theme_font_size_override("font_size", 30)
-	title.add_theme_color_override("font_color", Color(0.98, 0.90, 0.70))
+	calli(title, 32)
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	vbox.add_child(title)
 	var sens_row := HBoxContainer.new(); vbox.add_child(sens_row)
 	var sens_name := Label.new(); sens_name.text = "鼠标灵敏度"
 	sens_name.add_theme_font_size_override("font_size", 20)
-	sens_name.add_theme_color_override("font_color", Color(0.95, 0.93, 0.88))
+	sens_name.add_theme_color_override("font_color", Color(0.34, 0.24, 0.16))
 	sens_row.add_child(sens_name)
 	sens_value_label = Label.new()
 	sens_value_label.add_theme_font_size_override("font_size", 20)
@@ -1144,7 +1546,7 @@ func _ready() -> void:
 	vbox.add_child(sens_slider)
 	var hint := Label.new(); hint.text = "拖动滑杆即时生效并保存，下次打开游戏自动读取"
 	hint.add_theme_font_size_override("font_size", 15)
-	hint.add_theme_color_override("font_color", Color(0.75, 0.78, 0.80))
+	hint.add_theme_color_override("font_color", Color(0.50, 0.42, 0.34))
 	vbox.add_child(hint)
 	var close_btn := Button.new(); close_btn.text = "关闭设置 (Esc)"
 	close_btn.add_theme_font_size_override("font_size", 20)
@@ -1166,7 +1568,7 @@ func _ready() -> void:
 	# 右上角设置按钮
 	var gear := Button.new(); gear.text = "⚙ 设置"
 	gear.set_anchors_preset(Control.PRESET_TOP_RIGHT)
-	gear.position = Vector2(-118, 16); gear.size = Vector2(98, 42)
+	gear.position = Vector2(-310, 16); gear.size = Vector2(98, 42)
 	gear.add_theme_font_size_override("font_size", 18)
 	layer.add_child(gear)
 	gear.pressed.connect(func() -> void: set_settings_open(true))
@@ -1188,22 +1590,13 @@ func _ready() -> void:
 	dialogue_panel.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
 	dialogue_panel.position = Vector2(-430, -210); dialogue_panel.size = Vector2(860, 180)
 	dialogue_panel.visible = false
-	var dstyle := StyleBoxFlat.new()
-	dstyle.bg_color = Color(0.08, 0.10, 0.14, 0.78)
-	dstyle.corner_radius_top_left = 18; dstyle.corner_radius_top_right = 18
-	dstyle.corner_radius_bottom_left = 18; dstyle.corner_radius_bottom_right = 18
-	dstyle.border_color = Color(0.85, 0.72, 0.45, 0.55)
-	dstyle.border_width_top = 1; dstyle.border_width_bottom = 1
-	dstyle.border_width_left = 1; dstyle.border_width_right = 1
-	dstyle.content_margin_left = 36; dstyle.content_margin_right = 36
-	dstyle.content_margin_top = 22; dstyle.content_margin_bottom = 22
-	dialogue_panel.add_theme_stylebox_override("panel", dstyle)
+	dialogue_panel.add_theme_stylebox_override("panel", scroll_style(true, 52, 64, 52))
 	layer.add_child(dialogue_panel)
 	var dvbox := VBoxContainer.new()
 	dvbox.add_theme_constant_override("separation", 10)
 	dialogue_panel.add_child(dvbox)
 	dialogue_name = Label.new()
-	dialogue_name.add_theme_font_size_override("font_size", 26)
+	calli(dialogue_name, 30, Color(0.96, 0.82, 0.50))
 	dialogue_name.add_theme_color_override("font_color", Color(0.96, 0.80, 0.45))
 	dialogue_name.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	dvbox.add_child(dialogue_name)
@@ -1250,29 +1643,19 @@ func _ready() -> void:
 	create_panel = PanelContainer.new()
 	create_panel.position = Vector2(36, 110); create_panel.size = Vector2(340, 500)
 	create_panel.visible = false
-	var cstyle := StyleBoxFlat.new()
-	cstyle.bg_color = Color(0.10, 0.13, 0.17, 0.90)
-	cstyle.corner_radius_top_left = 16; cstyle.corner_radius_top_right = 16
-	cstyle.corner_radius_bottom_left = 16; cstyle.corner_radius_bottom_right = 16
-	cstyle.border_color = Color(0.85, 0.72, 0.45, 0.6)
-	cstyle.border_width_top = 1; cstyle.border_width_bottom = 1
-	cstyle.border_width_left = 1; cstyle.border_width_right = 1
-	cstyle.content_margin_left = 24; cstyle.content_margin_right = 24
-	cstyle.content_margin_top = 20; cstyle.content_margin_bottom = 20
-	create_panel.add_theme_stylebox_override("panel", cstyle)
+	create_panel.add_theme_stylebox_override("panel", scroll_style(false, 52, 52, 60))
 	layer.add_child(create_panel)
 	var cvbox := VBoxContainer.new()
 	cvbox.add_theme_constant_override("separation", 14)
 	create_panel.add_child(cvbox)
-	var ctitle := Label.new(); ctitle.text = "捏 人 · 初入江湖"
-	ctitle.add_theme_font_size_override("font_size", 27)
-	ctitle.add_theme_color_override("font_color", Color(0.96, 0.80, 0.45))
+	var ctitle := Label.new(); ctitle.text = "捏 人 初入江湖"
+	calli(ctitle, 30)
 	ctitle.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	cvbox.add_child(ctitle)
 	var mk_label := func(t: String) -> Label:
 		var l := Label.new(); l.text = t
 		l.add_theme_font_size_override("font_size", 18)
-		l.add_theme_color_override("font_color", Color(0.90, 0.88, 0.82))
+		l.add_theme_color_override("font_color", Color(0.34, 0.24, 0.16))
 		return l
 	var mk_btn := func(t: String) -> Button:
 		var b := Button.new(); b.text = t
@@ -1383,14 +1766,25 @@ func _ready() -> void:
 			npcs[i].node.rotation.y = PI
 	if OS.has_environment("SHOT_INN"):
 		set_create_open(false)
-		player.position = Vector3(-10.8, 0.7, 7)
+		player.position = Vector3(-10.2, 0.7, 7)
 		player.rotation.y = PI / 2
-		cam_yaw = PI / 2; cam_pitch = -0.42; cam_dist = 4.6
+		cam_yaw = PI / 2; cam_pitch = -0.38; cam_dist = 5.2
 	if OS.has_environment("SHOT_HERB"):
 		set_create_open(false)
 		player.position = Vector3(-10.6, 0.7, -11)
 		player.rotation.y = PI / 2
 		cam_yaw = PI / 2; cam_pitch = -0.42; cam_dist = 4.6
+	if OS.has_environment("SHOT_STREET"):
+		set_create_open(false)
+		player.position = Vector3(0, 0.2, 20); cam_yaw = 0.06; cam_pitch = -0.05; cam_dist = 9.5
+		play_anim(player_parts, "Walk")
+	if OS.has_environment("SHOT_PANO"):
+		set_create_open(false)
+		player.position = Vector3(2, 0.2, 33); cam_yaw = 0.18; cam_pitch = -0.52; cam_dist = 14.0
+	if OS.has_environment("SHOT_FOREST"):
+		set_create_open(false)
+		player.position = Vector3(-9, 0.2, 38); cam_yaw = -0.38; cam_pitch = -0.36; cam_dist = 14.0
+		play_anim(player_parts, "Walk")
 	if OS.has_environment("SHOT_BAG"):
 		set_create_open(false)
 		player.position = Vector3(0, 0.2, 11); cam_yaw = 0.12
@@ -1461,10 +1855,10 @@ func _physics_process(delta: float) -> void:
 		var local: Vector3 = Basis(Vector3.UP, -rh.rot) * (player.global_position - rh.pos)
 		rh.roof.visible = not (abs(local.x) < rh.w / 2 + 0.4 and abs(local.z) < rh.d / 2 + 0.4)
 	if minimap_player:
-		minimap_player.position = Vector2(88 + clamp(player.global_position.x, -52, 52) * 1.55 - 4, 88 + clamp(player.global_position.z, -52, 52) * 1.55 - 4)
+		minimap_player.position = Vector2(92 + clamp(player.global_position.x, -52, 52) * 1.55 - 4, 92 + clamp(player.global_position.z, -52, 52) * 1.55 - 4)
 		for i in range(minimap_dots.size()):
 			var np: Vector3 = npcs[i].node.global_position
-			minimap_dots[i].position = Vector2(88 + clamp(np.x, -52, 52) * 1.55 - 3, 88 + clamp(np.z, -52, 52) * 1.55 - 3)
+			minimap_dots[i].position = Vector2(92 + clamp(np.x, -52, 52) * 1.55 - 3, 92 + clamp(np.z, -52, 52) * 1.55 - 3)
 	near_npc = {}
 	for n in npcs:
 		if player.global_position.distance_to(n.node.global_position) < 3.4:
