@@ -33,11 +33,28 @@ const ROBE_COLORS := [Color(0.93, 0.95, 0.97), Color(0.35, 0.55, 0.78), Color(0.
 const ROBE_NAMES := ["月白", "天青", "绯红", "竹青", "紫棠"]
 var rng := RandomNumberGenerator.new()
 var huohuo: Node3D
-var huohuo_sprite: Sprite3D
+var huohuo_model: Node3D
 var huohuo_bubble: Label3D
 var huohuo_t := 0.0
 var huohuo_line_idx := 0
 var huohuo_bubble_timer := 0.0
+var huohuo_shot := false
+var roof_houses: Array = []
+var hp := 72.0; var hp_max := 100.0; var mp := 46.0; var mp_max := 60.0
+var hp_bar: ProgressBar; var mp_bar: ProgressBar; var hp_text: Label; var mp_text: Label
+var bag_open := false; var bag_panel: PanelContainer; var bag_grid: GridContainer
+var bag_detail: Label; var bag_use_btn: Button; var bag_sel := 0
+var minimap_dots: Array = []; var minimap_player: ColorRect; var toast_label: Label
+var inventory: Array = [
+ {"icon":"草","name":"凝血草","count":3,"desc":"溪边常见的灵草，止血生肌。药铺按市价收购。","use":""},
+ {"icon":"丹","name":"回春丹","count":2,"desc":"恢复40点气血。炼气期修士常备。","use":"hp"},
+ {"icon":"气","name":"聚气丹","count":2,"desc":"恢复30点灵力。打坐时服用效果更佳。","use":"mp"},
+ {"icon":"石","name":"下品灵石","count":12,"desc":"修仙界通用货币，蕴含微弱灵气。","use":""},
+ {"icon":"剑","name":"青锋剑","count":1,"desc":"铁匠铺出品，剑身泛青，削铁如泥。","use":""},
+ {"icon":"符","name":"平安符","count":1,"desc":"村长所赠，贴身佩戴，邪祟退避。","use":""},
+ {"icon":"酒","name":"灵酒","count":1,"desc":"临渊客栈招牌，饮后气血翻涌。恢复15点气血。","use":"hp15"},
+ {"icon":"卷","name":"青云门告示","count":1,"desc":"今春招外门弟子，下月山门选拔。","use":""},
+]
 const HUOHUO_LINES := ["Quinn，今天也要好好修仙哦！", "临渊镇的灵草在溪边，火火带你去？", "筑基就能御剑啦，火火陪你飞！", "饿了就去客栈，火火请你吃……你请火火吃！", "有人欺负你就喊火火，烧他眉毛！"]
 
 const WOOD := Color(0.45, 0.30, 0.18)
@@ -161,6 +178,149 @@ func bamboo(x: float, z: float, hgt: float) -> void:
 			Vector3(1.15, 0.03, 0.20), Color(0.32, 0.66, 0.36), Vector3(0, -a, rng.randf_range(-0.5, -0.15)))
 		leaf.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
+
+
+# ---------- 可进入房屋: 正确比例(门2.1/层高3.3/开间3.5/出檐0.8/台基0.45) ----------
+func solid(parent: Node3D, pos: Vector3, size: Vector3, c: Color, rot := Vector3.ZERO, emit := 0.0) -> MeshInstance3D:
+	var mi := box(parent, pos, size, c, rot, emit)
+	var body := StaticBody3D.new(); var col := CollisionShape3D.new()
+	var shape := BoxShape3D.new(); shape.size = size; col.shape = shape
+	body.add_child(col); mi.add_child(body)
+	return mi
+
+func furniture_table(h: Node3D, x: float, z: float, rot_y := 0.0) -> void:
+	var t := Node3D.new(); t.position = Vector3(x, 0.45, z); t.rotation.y = rot_y; h.add_child(t)
+	solid(t, Vector3(0, 0.74, 0), Vector3(1.25, 0.08, 0.8), WOOD)
+	for sx in [-0.52, 0.52]:
+		for sz in [-0.3, 0.3]:
+			box(t, Vector3(sx, 0.37, sz), Vector3(0.09, 0.74, 0.09), WOOD_DARK)
+	for sx in [-0.85, 0.85]:
+		solid(t, Vector3(sx, 0.45, 0), Vector3(0.42, 0.07, 0.42), WOOD)
+		box(t, Vector3(sx, 0.22, 0), Vector3(0.36, 0.44, 0.36), WOOD_DARK)
+	cyl(t, Vector3(0.25, 0.88, 0.1), 0.07, 0.09, 0.2, Color(0.88, 0.90, 0.92), Vector3.ZERO, 10)
+	ball(t, Vector3(-0.3, 0.86, -0.12), 0.11, Color(0.95, 0.75, 0.45))
+
+func furniture_bed(h: Node3D, x: float, z: float, rot_y := 0.0) -> void:
+	var b := Node3D.new(); b.position = Vector3(x, 0.45, z); b.rotation.y = rot_y; h.add_child(b)
+	solid(b, Vector3(0, 0.32, 0), Vector3(1.15, 0.5, 2.15), WOOD_DARK)
+	box(b, Vector3(0, 0.62, 0.05), Vector3(1.02, 0.16, 1.95), Color(0.92, 0.90, 0.84))
+	box(b, Vector3(0, 0.66, 0.45), Vector3(1.04, 0.14, 1.15), Color(0.42, 0.58, 0.72))
+	box(b, Vector3(0, 0.72, -0.78), Vector3(0.62, 0.16, 0.38), Color(0.97, 0.95, 0.90))
+	box(b, Vector3(0, 0.85, -1.08), Vector3(1.15, 1.1, 0.09), WOOD)
+
+func furniture_shelf(h: Node3D, x: float, z: float, rot_y: float, kind: String) -> void:
+	var sh := Node3D.new(); sh.position = Vector3(x, 0.45, z); sh.rotation.y = rot_y; h.add_child(sh)
+	solid(sh, Vector3(0, 1.05, 0), Vector3(2.6, 2.1, 0.42), WOOD_DARK)
+	for lvl in range(4):
+		var y := 0.35 + lvl * 0.52
+		box(sh, Vector3(0, y, 0.24), Vector3(2.5, 0.06, 0.08), WOOD)
+		for i in range(6):
+			var ix := -1.05 + i * 0.42
+			if kind == "herb":
+				cyl(sh, Vector3(ix, y + 0.17, 0.22), 0.11, 0.13, 0.3, [Color(0.62,0.45,0.30),Color(0.45,0.60,0.48),Color(0.75,0.62,0.42)][(i+lvl)%3], Vector3.ZERO, 8)
+			elif kind == "weapon":
+				box(sh, Vector3(ix, y + 0.2, 0.22), Vector3(0.07, 0.42, 0.05), Color(0.75, 0.80, 0.85), Vector3(0, 0, 0.25))
+			else:
+				box(sh, Vector3(ix, y + 0.16, 0.22), Vector3(0.16, 0.34, 0.12), [Color(0.55,0.35,0.30),Color(0.35,0.45,0.60),Color(0.60,0.55,0.35)][(i+lvl)%3])
+
+func enterable_house(x: float, z: float, rot_y: float, name_text: String, kind: String, w := 7.0, d := 5.6) -> void:
+	var h := Node3D.new(); h.position = Vector3(x, 0, z); h.rotation.y = rot_y; add_child(h)
+	var wall_h := 3.3; var base := 0.45; var door_w := 1.5; var door_h := 2.15
+	# 台基+台阶+木地板
+	box(h, Vector3(0, base/2, 0), Vector3(w + 0.7, base, d + 0.7), Color(0.60, 0.58, 0.54))
+	for i in range(3):
+		box(h, Vector3(0, 0.08 + i * 0.13, d/2 + 0.95 - i * 0.28), Vector3(2.0, 0.16, 0.34), Color(0.66, 0.64, 0.60))
+	for i in range(int(w / 0.55)):
+		box(h, Vector3(-w/2 + 0.28 + i * 0.55, base + 0.02, 0), Vector3(0.52, 0.05, d - 0.2), Color(0.58, 0.42, 0.27) if i % 2 == 0 else Color(0.52, 0.38, 0.24))
+	# 墙体(双面盒体): 后/侧整墙, 前墙留真门洞
+	var wy := base + wall_h / 2
+	solid(h, Vector3(0, wy, -d/2), Vector3(w, wall_h, 0.2), WALL)
+	solid(h, Vector3(-w/2, wy, 0), Vector3(0.2, wall_h, d), WALL)
+	solid(h, Vector3(w/2, wy, 0), Vector3(0.2, wall_h, d), WALL)
+	var seg_w := (w - door_w) / 2
+	solid(h, Vector3(-(door_w/2 + seg_w/2), wy, d/2), Vector3(seg_w, wall_h, 0.2), WALL)
+	solid(h, Vector3(door_w/2 + seg_w/2, wy, d/2), Vector3(seg_w, wall_h, 0.2), WALL)
+	solid(h, Vector3(0, base + door_h + (wall_h - door_h)/2, d/2), Vector3(door_w, wall_h - door_h, 0.2), WALL)
+	# 门框+半开木门
+	for sx in [-1.0, 1.0]:
+		box(h, Vector3(sx * door_w/2, base + door_h/2, d/2), Vector3(0.14, door_h, 0.3), WOOD_DARK)
+	box(h, Vector3(0, base + door_h, d/2), Vector3(door_w + 0.2, 0.16, 0.3), WOOD_DARK)
+	var door := box(h, Vector3(-door_w/2 + 0.36, base + door_h/2 - 0.05, d/2 - 0.32), Vector3(0.72, door_h - 0.1, 0.07), WOOD, Vector3(0, 0.85, 0))
+	ball(h, Vector3(-0.18, base + 1.05, d/2 - 0.55), 0.055, GOLD)
+	# 窗格心(前墙双窗+侧窗, 暖光)
+	for sx in [-1.0, 1.0]:
+		var wx: float = sx * (w/2 - 1.35)
+		box(h, Vector3(wx, base + 1.95, d/2 + 0.03), Vector3(1.3, 1.35, 0.08), Color(1.0, 0.82, 0.52), Vector3.ZERO, 0.5)
+		box(h, Vector3(wx, base + 1.95, d/2 - 0.03), Vector3(1.3, 1.35, 0.08), Color(1.0, 0.86, 0.60), Vector3.ZERO, 0.35)
+		for i in range(4):
+			box(h, Vector3(wx - 0.49 + i * 0.33, base + 1.95, d/2 + 0.09), Vector3(0.055, 1.35, 0.04), WOOD_DARK)
+			box(h, Vector3(wx, base + 1.45 + i * 0.34, d/2 + 0.09), Vector3(1.3, 0.055, 0.04), WOOD_DARK)
+	# 柱网+梁枋
+	for sx in [-w/2 + 0.15, -w/6, w/6, w/2 - 0.15]:
+		cyl(h, Vector3(sx, wy, d/2 + 0.12), 0.14, 0.16, wall_h, RED if kind == "inn" else WOOD_DARK, Vector3.ZERO, 10)
+	for sx in [-w/2 + 0.15, w/2 - 0.15]:
+		cyl(h, Vector3(sx, wy, -d/2 + 0.1), 0.14, 0.16, wall_h, WOOD_DARK, Vector3.ZERO, 10)
+	box(h, Vector3(0, base + wall_h - 0.12, d/2 + 0.12), Vector3(w + 0.2, 0.26, 0.2), WOOD_DARK)
+	box(h, Vector3(0, base + wall_h - 0.12, -d/2), Vector3(w, 0.26, 0.2), WOOD_DARK)
+	# 屋顶组(进屋隐藏): 瓦面大板+瓦垄+脊+飞檐上翘, 出檐0.85
+	var roof := Node3D.new(); h.add_child(roof)
+	var roof_h := 1.55
+	var roof_len := sqrt(pow(d/2 + 0.85, 2) + pow(roof_h, 2))
+	var ang := atan2(roof_h, d/2 + 0.85)
+	for sd in [-1.0, 1.0]:
+		var panel := box(roof, Vector3(0, base + wall_h + roof_h/2 + 0.12, sd * (d/4 + 0.4)), Vector3(w + 1.7, 0.15, roof_len), TILE, Vector3(sd * ang, 0, 0))
+		for i in range(13):
+			box(panel, Vector3(-w/2 - 0.7 + i * (w + 1.4) / 12.0, 0.10, 0), Vector3(0.09, 0.07, roof_len * 0.97), TILE_DARK)
+	cyl(roof, Vector3(0, base + wall_h + roof_h + 0.22, 0), 0.19, 0.19, w + 1.8, TILE_DARK, Vector3(0, 0, PI/2), 10)
+	for sx in [-1.0, 1.0]:
+		ball(roof, Vector3(sx * (w/2 + 0.95), base + wall_h + roof_h + 0.32, 0), 0.22, TILE_DARK, Vector3(1, 1.25, 1))
+		for sz in [-1.0, 1.0]:
+			box(roof, Vector3(sx * (w/2 + 0.8), base + wall_h + 0.38, sz * (d/2 + 0.8)), Vector3(1.05, 0.13, 1.05), TILE, Vector3(sz * -0.48, 0, sx * 0.48))
+	for i in range(5):
+		box(roof, Vector3(-w/2 + 0.8 + i * (w - 1.6) / 4, base + wall_h + 0.05, 0), Vector3(0.18, 0.22, d), WOOD_DARK)
+	roof_houses.append({"roof": roof, "pos": Vector3(x, 0, z), "rot": rot_y, "w": w, "d": d})
+	# 匾额+灯笼+室内暖光
+	box(roof, Vector3(0, base + wall_h + 0.32, d/2 + 0.55), Vector3(2.5, 0.66, 0.1), WOOD_DARK)
+	var sign := Label3D.new(); sign.text = name_text
+	sign.position = Vector3(0, base + wall_h + 0.32, d/2 + 0.64); sign.font_size = 128
+	sign.modulate = Color(0.98, 0.86, 0.55); sign.pixel_size = 0.0044; roof.add_child(sign)
+	for sx in [-1.0, 1.0]:
+		var lx: float = sx * (w/2 - 0.5)
+		cyl(h, Vector3(lx, base + wall_h - 0.25, d/2 + 0.6), 0.02, 0.02, 0.42, WOOD_DARK)
+		ball(h, Vector3(lx, base + wall_h - 0.62, d/2 + 0.6), 0.30, Color(0.90, 0.27, 0.17), Vector3(1, 0.82, 1), 0.85)
+		cyl(h, Vector3(lx, base + wall_h - 0.98, d/2 + 0.6), 0.015, 0.05, 0.28, GOLD)
+	var lamp := OmniLight3D.new(); lamp.position = Vector3(0, base + 2.5, 0)
+	lamp.light_color = Color(1.0, 0.78, 0.52); lamp.light_energy = 0.9; lamp.omni_range = 7.0
+	h.add_child(lamp)
+	ball(h, Vector3(0, base + 2.62, 0), 0.24, Color(0.95, 0.55, 0.30), Vector3(1, 0.85, 1), 0.9)
+	# 室内家具(靠墙, 中央通道>=1.2m)
+	if kind == "herb":
+		furniture_shelf(h, -1.7, -d/2 + 0.45, 0, "herb"); furniture_shelf(h, 1.7, -d/2 + 0.45, 0, "herb")
+		solid(h, Vector3(0, base + 0.55, -0.9), Vector3(3.4, 1.1, 0.75), WOOD) # 柜台
+		box(h, Vector3(0, base + 1.14, -0.9), Vector3(3.55, 0.09, 0.9), WOOD_DARK)
+		cyl(h, Vector3(-1.0, base + 1.32, -0.9), 0.14, 0.17, 0.28, Color(0.50, 0.62, 0.55), Vector3.ZERO, 10)
+		ball(h, Vector3(0.9, base + 1.28, -0.9), 0.16, Color(0.45, 0.70, 0.40), Vector3(1, 0.7, 1))
+		furniture_table(h, -w/2 + 1.3, 1.2); furniture_bed(h, w/2 - 0.85, -0.6)
+	elif kind == "inn":
+		solid(h, Vector3(-w/2 + 1.5, base + 0.55, -1.2), Vector3(2.4, 1.1, 0.75), WOOD)
+		box(h, Vector3(-w/2 + 1.5, base + 1.14, -1.2), Vector3(2.55, 0.09, 0.9), WOOD_DARK)
+		for i in range(3):
+			cyl(h, Vector3(-w/2 + 0.8 + i * 0.7, base + 1.35, -1.2), 0.13, 0.16, 0.34, Color(0.62, 0.42, 0.28), Vector3.ZERO, 10)
+		furniture_table(h, 1.6, -1.5); furniture_table(h, 2.2, 1.1); furniture_table(h, -1.8, 1.3)
+		furniture_bed(h, w/2 - 0.85, -1.4); furniture_shelf(h, -1.2, -d/2 + 0.45, 0, "book")
+	elif kind == "forge":
+		furniture_shelf(h, -1.7, -d/2 + 0.45, 0, "weapon"); furniture_shelf(h, 1.7, -d/2 + 0.45, 0, "weapon")
+		solid(h, Vector3(-1.9, base + 0.45, 0.6), Vector3(1.15, 0.9, 1.15), Color(0.38, 0.36, 0.38)) # 炉台
+		ball(h, Vector3(-1.9, base + 1.0, 0.6), 0.42, Color(1.0, 0.48, 0.16), Vector3(1, 0.55, 1), 1.6)
+		var fire := OmniLight3D.new(); fire.position = Vector3(-1.9, base + 1.5, 0.6)
+		fire.light_color = Color(1.0, 0.52, 0.22); fire.light_energy = 1.6; fire.omni_range = 6.0; h.add_child(fire)
+		solid(h, Vector3(0.4, base + 0.42, 0.2), Vector3(0.55, 0.84, 0.55), WOOD_DARK) # 铁砧座
+		box(h, Vector3(0.4, base + 0.95, 0.2), Vector3(0.95, 0.24, 0.4), Color(0.42, 0.45, 0.52))
+		furniture_table(h, 2.3, 1.2); furniture_bed(h, w/2 - 0.85, -0.8)
+	else:
+		furniture_table(h, -1.6, 0.6); furniture_bed(h, w/2 - 0.85, -0.7)
+		furniture_shelf(h, -1.4, -d/2 + 0.45, 0, "book")
+		solid(h, Vector3(1.8, base + 0.55, -1.0), Vector3(2.2, 1.1, 0.7), WOOD)
 
 # ---------- 导入骨骼人物 (Quaternius RPG Characters CC0, 见assets/models/来源.md) ----------
 const CHAR_DIR := "res://assets/models/characters/"
@@ -465,26 +625,24 @@ func add_girl_accessories(parts: Dictionary, hair: int) -> void:
 	cyl(sword, Vector3(0, 0.50, 0), 0.04, 0.04, 0.30, Color(0.85, 0.55, 0.62), Vector3.ZERO, 8)
 	cyl(sword, Vector3(0.09, 0.28, 0), 0.012, 0.045, 0.30, pink, Vector3.ZERO, 6)
 
-# 火火小伙伴: Q版立绘漂浮跟随(派蒙式), G键对话
+# 火火小伙伴: 3D Q版模型(混元生成+Blender减面3万面)漂浮跟随, G键对话
 func make_huohuo() -> void:
 	huohuo = Node3D.new(); huohuo.position = Vector3(1.6, 1.7, 15.8); add_child(huohuo)
-	huohuo_sprite = Sprite3D.new()
-	huohuo_sprite.texture = load("res://assets/companion/huohuo.png")
-	huohuo_sprite.pixel_size = 0.0016
-	huohuo_sprite.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-	huohuo_sprite.alpha_cut = SpriteBase3D.ALPHA_CUT_DISCARD
-	huohuo_sprite.shaded = false
-	huohuo.add_child(huohuo_sprite)
+	huohuo_model = Node3D.new()
+	var inst: Node3D = load("res://assets/companion/huohuo3d.glb").instantiate()
+	inst.rotation.y = PI # 模型面朝+Z, 转成-Z与玩家朝向一致
+	huohuo_model.add_child(inst)
+	huohuo.add_child(huohuo_model)
 	var glow := OmniLight3D.new(); glow.light_color = Color(1.0, 0.55, 0.30)
 	glow.light_energy = 0.8; glow.omni_range = 2.6; glow.position = Vector3(-0.3, 0, 0.3)
 	huohuo.add_child(glow)
-	var name_l := Label3D.new(); name_l.text = "火火"; name_l.position.y = 0.55
+	var name_l := Label3D.new(); name_l.text = "火火"; name_l.position.y = 0.62
 	name_l.font_size = 64; name_l.pixel_size = 0.0035
 	name_l.modulate = Color(1.0, 0.72, 0.45); name_l.outline_size = 10
 	name_l.outline_modulate = Color(0.25, 0.10, 0.05, 0.9)
 	name_l.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 	huohuo.add_child(name_l)
-	huohuo_bubble = Label3D.new(); huohuo_bubble.position.y = 1.05
+	huohuo_bubble = Label3D.new(); huohuo_bubble.position.y = 1.0
 	huohuo_bubble.font_size = 56; huohuo_bubble.pixel_size = 0.0032
 	huohuo_bubble.modulate = Color(1, 0.98, 0.94); huohuo_bubble.outline_size = 12
 	huohuo_bubble.outline_modulate = Color(0.16, 0.10, 0.08, 0.92)
@@ -538,6 +696,71 @@ func set_create_open(open_it: bool) -> void:
 		if not OS.has_environment("SHOT"):
 			Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 
+
+# ---------- 背包/HUD ----------
+func show_toast(t: String) -> void:
+	if toast_label:
+		toast_label.text = t; toast_label.visible = true
+		await get_tree().create_timer(2.2).timeout
+		if is_instance_valid(toast_label): toast_label.visible = false
+
+func refresh_hud() -> void:
+	if hp_bar: hp_bar.value = hp; hp_text.text = "气血 %d/%d" % [int(hp), int(hp_max)]
+	if mp_bar: mp_bar.value = mp; mp_text.text = "灵力 %d/%d" % [int(mp), int(mp_max)]
+
+func refresh_bag() -> void:
+	if not bag_grid: return
+	for c in bag_grid.get_children(): c.queue_free()
+	for i in range(20):
+		var btn := Button.new(); btn.custom_minimum_size = Vector2(86, 86)
+		var st := StyleBoxFlat.new()
+		st.bg_color = Color(0.16, 0.13, 0.10, 0.95) if i != bag_sel else Color(0.45, 0.34, 0.16, 0.98)
+		st.border_color = Color(0.85, 0.72, 0.45, 0.9 if i == bag_sel else 0.4)
+		st.border_width_top = 2; st.border_width_bottom = 2; st.border_width_left = 2; st.border_width_right = 2
+		st.corner_radius_top_left = 10; st.corner_radius_top_right = 10; st.corner_radius_bottom_left = 10; st.corner_radius_bottom_right = 10
+		btn.add_theme_stylebox_override("normal", st); btn.add_theme_stylebox_override("hover", st); btn.add_theme_stylebox_override("pressed", st)
+		if i < inventory.size() and int(inventory[i].count) > 0:
+			btn.text = "%s\n%s ×%d" % [inventory[i].icon, inventory[i].name, int(inventory[i].count)]
+			btn.add_theme_font_size_override("font_size", 15)
+			btn.add_theme_color_override("font_color", Color(0.97, 0.93, 0.82))
+		else:
+			btn.text = "·"; btn.add_theme_color_override("font_color", Color(0.4, 0.38, 0.33))
+		var idx := i
+		btn.pressed.connect(func() -> void: bag_sel = idx; refresh_bag())
+		bag_grid.add_child(btn)
+	if bag_sel < inventory.size() and int(inventory[bag_sel].count) > 0:
+		var it: Dictionary = inventory[bag_sel]
+		bag_detail.text = "%s %s ×%d\n%s" % [it.icon, it.name, int(it.count), it.desc]
+		bag_use_btn.visible = str(it.use) != ""
+	else:
+		bag_detail.text = "空格子"; bag_use_btn.visible = false
+
+func use_selected() -> void:
+	if bag_sel >= inventory.size(): return
+	var it: Dictionary = inventory[bag_sel]
+	if int(it.count) <= 0: return
+	if it.use == "hp": hp = min(hp_max, hp + 40)
+	elif it.use == "hp15": hp = min(hp_max, hp + 15)
+	elif it.use == "mp": mp = min(mp_max, mp + 30)
+	else: return
+	it.count = int(it.count) - 1
+	inventory[bag_sel] = it
+	refresh_hud(); refresh_bag()
+	show_toast("使用了" + str(it.name))
+
+func set_bag_open(open_it: bool) -> void:
+	bag_open = open_it
+	if bag_panel: bag_panel.visible = open_it
+	if open_it:
+		refresh_bag(); Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	elif not OS.has_environment("SHOT"):
+		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+
+func bar_style(c: Color) -> StyleBoxFlat:
+	var st := StyleBoxFlat.new(); st.bg_color = c
+	st.corner_radius_top_left = 7; st.corner_radius_top_right = 7; st.corner_radius_bottom_left = 7; st.corner_radius_bottom_right = 7
+	return st
+
 func _ready() -> void:
 	rng.seed = 20261222
 	load_settings()
@@ -559,7 +782,12 @@ func _ready() -> void:
 	e.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
 	e.ambient_light_energy = 0.32
 	e.fog_enabled = true; e.fog_light_color = Color(0.86, 0.88, 0.84)
-	e.fog_density = 0.0016
+	e.fog_density = 0.0028
+	e.glow_enabled = true
+	e.glow_intensity = 0.35
+	e.adjustment_enabled = true
+	e.adjustment_saturation = 1.12
+	e.adjustment_contrast = 1.05
 	e.tonemap_mode = Environment.TONE_MAPPER_FILMIC
 	env.environment = e; add_child(env)
 
@@ -589,13 +817,13 @@ func _ready() -> void:
 			cyl(self, Vector3(14.8 + i * 1.7, 2.95, sz), 0.055, 0.055, 0.85, RED)
 
 	# 房屋沿街(门朝主路)
-	model_house("old_wooden_house", -10.5, -11, PI / 2, "药 铺", 1.0, 3.6, 3.75, 6.6, 7.2)
-	model_house("small_farmhouse", 10.5, -13, -PI / 2, "铁匠铺", 1.3, 3.4, 3.0, 6.8, 5.8)
-	house(-11, 7, PI / 2, "临渊客栈", 8.0, 5.6)
-	house(10.5, 11, -PI / 2, "村长家")
-	house(-10.5, -27, PI / 2, "山门驿")
-	model_house("small_farmhouse_blue", 10.5, -29, -PI / 2, "杂货铺", 1.3, 3.4, 3.0, 6.8, 5.8)
-	model_house("thatched_hut", -11, 24, PI / 2, "茶 馆", 0.3, 3.2, 2.95, 5.6, 5.6)
+	enterable_house(-10.5, -11, PI / 2, "药 铺", "herb", 7.0, 5.6)
+	enterable_house(10.5, -13, -PI / 2, "铁匠铺", "forge", 7.0, 5.6)
+	enterable_house(-11, 7, PI / 2, "临渊客栈", "inn", 8.4, 6.0)
+	enterable_house(10.5, 11, -PI / 2, "村长家", "home", 7.0, 5.6)
+	enterable_house(-10.5, -27, PI / 2, "山门驿", "home", 7.0, 5.6)
+	enterable_house(10.5, -29, -PI / 2, "杂货铺", "herb", 7.0, 5.6)
+	enterable_house(-11, 24, PI / 2, "茶 馆", "inn", 7.0, 5.6)
 
 	# 镇口牌坊(北端, 朝向玩家)
 	var gate := Node3D.new(); gate.position = Vector3(0, 0, -38); add_child(gate)
@@ -613,9 +841,20 @@ func _ready() -> void:
 	for sx in [-3.6, 3.6]:
 		ball(gate, Vector3(sx, 4.75, 0.55), 0.34, Color(0.90, 0.28, 0.17), Vector3(1, 0.82, 1), 0.8)
 
+	# 街道细节: 路缘石/排水沟/招牌旗/晾晒
+	for i in range(30):
+		var rz := -40.0 + i * 2.8
+		for sx in [-3.55, 3.55]:
+			box(self, Vector3(sx, 0.10, rz), Vector3(0.32, 0.2, 2.6), Color(0.58, 0.57, 0.54))
+	for fz in [-16.0, -4.0, 10.0, 20.0]:
+		for sx in [-4.6, 4.6]:
+			cyl(self, Vector3(sx, 2.1, fz), 0.05, 0.06, 4.2, WOOD_DARK)
+			box(self, Vector3(sx, 3.55, fz), Vector3(0.08, 1.5, 0.62), Color(0.78, 0.30, 0.24) if sx < 0 else Color(0.25, 0.45, 0.62), Vector3(0.08, 0, 0.05))
 	# 路灯/古井/摊位/木桶货箱
 	for z in [-32.0, -20.0, -6.0, 6.0, 18.0, 30.0]:
 		lantern_pole(-4.3, z); lantern_pole(4.3, z + 3.0)
+		var pl := OmniLight3D.new(); pl.position = Vector3(-4.3, 2.95, z)
+		pl.light_color = Color(1.0, 0.62, 0.38); pl.light_energy = 0.55; pl.omni_range = 6.5; add_child(pl)
 	var well := Node3D.new(); well.position = Vector3(-6.5, 0, -2); add_child(well)
 	cyl(well, Vector3(0, 0.5, 0), 0.95, 1.05, 1.0, Color(0.60, 0.60, 0.58), Vector3.ZERO, 16)
 	cyl(well, Vector3(0, 0.92, 0), 0.82, 0.82, 0.08, Color(0.25, 0.45, 0.62), Vector3.ZERO, 16)
@@ -760,10 +999,98 @@ func _ready() -> void:
 	style.content_margin_top = 10; style.content_margin_bottom = 10
 	panel.add_theme_stylebox_override("panel", style)
 	label = Label.new()
-	label.text = "青云山脚 · 临渊镇\nWASD移动 · 鼠标转视角 · Shift疾跑 · F对话 · G逗火火 · Esc设置"
+	label.text = "青云山脚 · 临渊镇\nWASD移动 · 鼠标转视角 · Shift疾跑 · F对话 · B背包 · G逗火火 · Esc设置"
 	label.add_theme_font_size_override("font_size", 21)
 	label.add_theme_color_override("font_color", Color(0.97, 0.94, 0.86))
+
 	panel.add_child(label)
+	# HUD: 境界+气血/灵力条
+	var hud := PanelContainer.new(); hud.position = Vector2(20, 108); layer.add_child(hud)
+	var hstyle := StyleBoxFlat.new(); hstyle.bg_color = Color(0.09, 0.13, 0.17, 0.62)
+	hstyle.corner_radius_top_left = 12; hstyle.corner_radius_top_right = 12; hstyle.corner_radius_bottom_left = 12; hstyle.corner_radius_bottom_right = 12
+	hstyle.border_color = Color(0.85, 0.72, 0.45, 0.5); hstyle.border_width_left = 3
+	hstyle.content_margin_left = 16; hstyle.content_margin_right = 16; hstyle.content_margin_top = 10; hstyle.content_margin_bottom = 12
+	hud.add_theme_stylebox_override("panel", hstyle)
+	var hv := VBoxContainer.new(); hv.add_theme_constant_override("separation", 6); hud.add_child(hv)
+	var realm := Label.new(); realm.text = "少侠 · 炼气三层"
+	realm.add_theme_font_size_override("font_size", 20); realm.add_theme_color_override("font_color", Color(0.96, 0.84, 0.55)); hv.add_child(realm)
+	hp_bar = ProgressBar.new(); hp_bar.min_value = 0; hp_bar.max_value = hp_max; hp_bar.value = hp
+	hp_bar.custom_minimum_size = Vector2(260, 20); hp_bar.show_percentage = false
+	hp_bar.add_theme_stylebox_override("background", bar_style(Color(0.25, 0.12, 0.12, 0.9)))
+	hp_bar.add_theme_stylebox_override("fill", bar_style(Color(0.82, 0.28, 0.24)))
+	hv.add_child(hp_bar)
+	hp_text = Label.new(); hp_text.add_theme_font_size_override("font_size", 15)
+	hp_text.add_theme_color_override("font_color", Color(0.98, 0.85, 0.80)); hv.add_child(hp_text)
+	mp_bar = ProgressBar.new(); mp_bar.min_value = 0; mp_bar.max_value = mp_max; mp_bar.value = mp
+	mp_bar.custom_minimum_size = Vector2(260, 16); mp_bar.show_percentage = false
+	mp_bar.add_theme_stylebox_override("background", bar_style(Color(0.10, 0.16, 0.28, 0.9)))
+	mp_bar.add_theme_stylebox_override("fill", bar_style(Color(0.30, 0.58, 0.92)))
+	hv.add_child(mp_bar)
+	mp_text = Label.new(); mp_text.add_theme_font_size_override("font_size", 15)
+	mp_text.add_theme_color_override("font_color", Color(0.82, 0.90, 1.0)); hv.add_child(mp_text)
+	refresh_hud()
+	# 任务追踪(右上)
+	var quest := PanelContainer.new(); quest.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	quest.position = Vector2(-318, 70); quest.size = Vector2(298, 104); layer.add_child(quest)
+	var qstyle := StyleBoxFlat.new(); qstyle.bg_color = Color(0.10, 0.12, 0.16, 0.66)
+	qstyle.corner_radius_top_left = 12; qstyle.corner_radius_top_right = 12; qstyle.corner_radius_bottom_left = 12; qstyle.corner_radius_bottom_right = 12
+	qstyle.border_color = Color(0.85, 0.72, 0.45, 0.55); qstyle.border_width_right = 3
+	qstyle.content_margin_left = 16; qstyle.content_margin_right = 16; qstyle.content_margin_top = 10; qstyle.content_margin_bottom = 10
+	quest.add_theme_stylebox_override("panel", qstyle)
+	var qlabel := Label.new()
+	qlabel.text = "◆ 主线 · 初入临渊\n去山门驿看青云门告示\n◆ 支线 · 采三株凝血草给药铺"
+	qlabel.add_theme_font_size_override("font_size", 17); qlabel.add_theme_color_override("font_color", Color(0.97, 0.93, 0.82))
+	quest.add_child(qlabel)
+	# 小地图(右上圆角, 房子/溪流/NPC/玩家)
+	var mmap := PanelContainer.new(); mmap.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	mmap.position = Vector2(-196, 186); mmap.size = Vector2(176, 176); layer.add_child(mmap)
+	var mstyle := StyleBoxFlat.new(); mstyle.bg_color = Color(0.16, 0.28, 0.22, 0.82)
+	mstyle.corner_radius_top_left = 88; mstyle.corner_radius_top_right = 88; mstyle.corner_radius_bottom_left = 88; mstyle.corner_radius_bottom_right = 88
+	mstyle.border_color = Color(0.85, 0.72, 0.45, 0.85)
+	mstyle.border_width_top = 3; mstyle.border_width_bottom = 3; mstyle.border_width_left = 3; mstyle.border_width_right = 3
+	mmap.add_theme_stylebox_override("panel", mstyle)
+	var mroot := Control.new(); mroot.size = Vector2(176, 176); mmap.add_child(mroot)
+	var river := ColorRect.new(); river.color = Color(0.35, 0.62, 0.85, 0.9)
+	river.position = Vector2(122, 14); river.size = Vector2(9, 148); mroot.add_child(river)
+	var mroad := ColorRect.new(); mroad.color = Color(0.82, 0.78, 0.68, 0.9)
+	mroad.position = Vector2(82, 10); mroad.size = Vector2(12, 156); mroot.add_child(mroad)
+	for hp2 in [Vector2(-10.5,-11),Vector2(10.5,-13),Vector2(-11,7),Vector2(10.5,11),Vector2(-10.5,-27),Vector2(10.5,-29),Vector2(-11,24)]:
+		var dot := ColorRect.new(); dot.color = Color(0.96, 0.80, 0.45)
+		dot.size = Vector2(10, 10); dot.position = Vector2(88 + hp2.x * 1.55 - 5, 88 + hp2.y * 1.55 - 5); mroot.add_child(dot)
+	for n in npcs:
+		var nd := ColorRect.new(); nd.color = Color(0.55, 0.95, 0.65); nd.size = Vector2(6, 6); mroot.add_child(nd)
+		minimap_dots.append(nd)
+	minimap_player = ColorRect.new(); minimap_player.color = Color(1.0, 0.45, 0.35)
+	minimap_player.size = Vector2(9, 9); mroot.add_child(minimap_player)
+	var north := Label.new(); north.text = "北"; north.position = Vector2(80, 4)
+	north.add_theme_font_size_override("font_size", 16); north.add_theme_color_override("font_color", Color(1, 0.95, 0.8)); mroot.add_child(north)
+	toast_label = Label.new(); toast_label.set_anchors_preset(Control.PRESET_CENTER_TOP)
+	toast_label.position = Vector2(-200, 90); toast_label.size = Vector2(400, 40)
+	toast_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	toast_label.add_theme_font_size_override("font_size", 24); toast_label.add_theme_color_override("font_color", Color(1, 0.92, 0.70))
+	toast_label.visible = false; layer.add_child(toast_label)
+	# 背包(B键): 国风格子
+	bag_panel = PanelContainer.new(); bag_panel.set_anchors_preset(Control.PRESET_CENTER)
+	bag_panel.position = Vector2(-330, -300); bag_panel.size = Vector2(660, 600); bag_panel.visible = false
+	var bstyle := StyleBoxFlat.new(); bstyle.bg_color = Color(0.13, 0.11, 0.09, 0.96)
+	bstyle.corner_radius_top_left = 18; bstyle.corner_radius_top_right = 18; bstyle.corner_radius_bottom_left = 18; bstyle.corner_radius_bottom_right = 18
+	bstyle.border_color = Color(0.85, 0.72, 0.45, 0.9)
+	bstyle.border_width_top = 2; bstyle.border_width_bottom = 2; bstyle.border_width_left = 2; bstyle.border_width_right = 2
+	bstyle.content_margin_left = 26; bstyle.content_margin_right = 26; bstyle.content_margin_top = 20; bstyle.content_margin_bottom = 20
+	bag_panel.add_theme_stylebox_override("panel", bstyle); layer.add_child(bag_panel)
+	var bv := VBoxContainer.new(); bv.add_theme_constant_override("separation", 14); bag_panel.add_child(bv)
+	var btitle := Label.new(); btitle.text = "乾 坤 袋 · 背 包  (B 关闭)"
+	btitle.add_theme_font_size_override("font_size", 28); btitle.add_theme_color_override("font_color", Color(0.96, 0.82, 0.52))
+	btitle.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER; bv.add_child(btitle)
+	bag_grid = GridContainer.new(); bag_grid.columns = 5
+	bag_grid.add_theme_constant_override("h_separation", 10); bag_grid.add_theme_constant_override("v_separation", 10)
+	bv.add_child(bag_grid)
+	bag_detail = Label.new(); bag_detail.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	bag_detail.add_theme_font_size_override("font_size", 19); bag_detail.add_theme_color_override("font_color", Color(0.96, 0.93, 0.85))
+	bag_detail.custom_minimum_size = Vector2(600, 64); bv.add_child(bag_detail)
+	bag_use_btn = Button.new(); bag_use_btn.text = "使 用"
+	bag_use_btn.custom_minimum_size = Vector2(200, 48); bag_use_btn.add_theme_font_size_override("font_size", 21)
+	bag_use_btn.pressed.connect(func() -> void: use_selected()); bv.add_child(bag_use_btn)
 
 	# 设置页面(Esc打开): 鼠标灵敏度滑杆, 保存到user://settings.cfg
 	settings_panel = PanelContainer.new()
@@ -1008,6 +1335,19 @@ func _ready() -> void:
 		if huohuo:
 			huohuo.global_position = Vector3(1.5, 1.9, 14.6)
 		huohuo_talk()
+	if OS.has_environment("SHOT_HUOHUO"):
+		char_gender = 1; char_hair = 0; char_robe_idx = 0; rebuild_player()
+		set_create_open(false)
+		player.position = Vector3(-0.6, 0.2, 14)
+		player.rotation.y = PI
+		cam_yaw = 0.0
+		play_anim(player_parts, "Idle")
+		cam_dist = 3.2; cam_pitch = -0.08
+		huohuo_shot = true
+		if huohuo:
+			huohuo.global_position = Vector3(1.05, 1.55, 14.6)
+			huohuo.rotation.y = PI # 面向镜头展示
+		huohuo_talk()
 	if OS.has_environment("SHOT_CLOSEUP"):
 		set_create_open(false)
 		player.position = Vector3(0, 0.2, 17)
@@ -1020,6 +1360,20 @@ func _ready() -> void:
 			npcs[i].home = Vector3(-6.25 + i * 2.5, 0, 11.5)
 			npcs[i].node.position = npcs[i].home
 			npcs[i].node.rotation.y = PI
+	if OS.has_environment("SHOT_INN"):
+		set_create_open(false)
+		player.position = Vector3(-10.8, 0.7, 7)
+		player.rotation.y = PI / 2
+		cam_yaw = PI / 2; cam_pitch = -0.42; cam_dist = 4.6
+	if OS.has_environment("SHOT_HERB"):
+		set_create_open(false)
+		player.position = Vector3(-10.6, 0.7, -11)
+		player.rotation.y = PI / 2
+		cam_yaw = PI / 2; cam_pitch = -0.42; cam_dist = 4.6
+	if OS.has_environment("SHOT_BAG"):
+		set_create_open(false)
+		player.position = Vector3(0, 0.2, 11); cam_yaw = 0.12
+		bag_sel = 1; set_bag_open(true)
 	print("3D临渊镇(导入模型+贴图草地)加载完成, 灵敏度=", sensitivity)
 	if not OS.has_environment("SHOT"):
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
@@ -1034,7 +1388,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			cam_dist = clamp(cam_dist - 0.8, 2.5, 14.0)
 		elif event.button_index == MOUSE_BUTTON_WHEEL_DOWN:
 			cam_dist = clamp(cam_dist + 0.8, 2.5, 14.0)
-	if event is InputEventMouseMotion and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED and not settings_open and not dialogue_open and not create_open:
+	if event is InputEventMouseMotion and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED and not settings_open and not dialogue_open and not create_open and not bag_open:
 		cam_yaw -= event.relative.x * sensitivity
 		cam_pitch = clamp(cam_pitch - event.relative.y * sensitivity * 0.7, -1.0, 0.5)
 	if event is InputEventMouseButton and event.pressed and Input.mouse_mode != Input.MOUSE_MODE_CAPTURED and not settings_open and not dialogue_open:
@@ -1042,6 +1396,8 @@ func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventKey and event.pressed and event.keycode == KEY_ESCAPE:
 		if dialogue_open: close_dialogue()
 		else: set_settings_open(not settings_open)
+	if event is InputEventKey and event.pressed and event.keycode == KEY_B:
+		set_bag_open(not bag_open)
 	if event is InputEventKey and event.pressed and event.keycode == KEY_G:
 		huohuo_talk()
 	if event is InputEventKey and event.pressed and (event.keycode == KEY_F or event.keycode == KEY_E):
@@ -1055,7 +1411,7 @@ func _unhandled_input(event: InputEvent) -> void:
 func _physics_process(delta: float) -> void:
 	var input_dir := Vector2.ZERO
 	var running := false
-	if settings_open or dialogue_open or create_open: input_dir = Vector2.ZERO
+	if settings_open or dialogue_open or create_open or bag_open: input_dir = Vector2.ZERO
 	else:
 		if Input.is_key_pressed(KEY_W): input_dir.y -= 1
 		if Input.is_key_pressed(KEY_S): input_dir.y += 1
@@ -1079,6 +1435,15 @@ func _physics_process(delta: float) -> void:
 	pivot.rotation.x = cam_pitch
 	var cam_node: Camera3D = pivot.get_child(0)
 	cam_node.position = Vector3(0, 2.1 * cam_dist / 7.4, cam_dist)
+	# 进屋隐藏屋顶
+	for rh in roof_houses:
+		var local: Vector3 = Basis(Vector3.UP, -rh.rot) * (player.global_position - rh.pos)
+		rh.roof.visible = not (abs(local.x) < rh.w / 2 + 0.4 and abs(local.z) < rh.d / 2 + 0.4)
+	if minimap_player:
+		minimap_player.position = Vector2(88 + clamp(player.global_position.x, -52, 52) * 1.55 - 4, 88 + clamp(player.global_position.z, -52, 52) * 1.55 - 4)
+		for i in range(minimap_dots.size()):
+			var np: Vector3 = npcs[i].node.global_position
+			minimap_dots[i].position = Vector2(88 + clamp(np.x, -52, 52) * 1.55 - 3, 88 + clamp(np.z, -52, 52) * 1.55 - 3)
 	near_npc = {}
 	for n in npcs:
 		if player.global_position.distance_to(n.node.global_position) < 3.4:
@@ -1100,15 +1465,17 @@ func _physics_process(delta: float) -> void:
 		play_anim(n.parts, "Walk", 0.55)
 
 	# 火火漂浮跟随: 玩家右后侧, 上下浮动, 移动时追赶, 停下待机
-	if huohuo and player:
+	if huohuo and player and not huohuo_shot:
 		huohuo_t += delta
 		var side := Basis(Vector3.UP, cam_yaw) * Vector3(1.45, 0, 0.9)
-		var target: Vector3 = player.global_position + side + Vector3(0, 1.85 + sin(huohuo_t * 2.2) * 0.14, 0)
+		var target: Vector3 = player.global_position + side + Vector3(0, 1.70 + sin(huohuo_t * 2.2) * 0.14, 0)
 		var dist := huohuo.global_position.distance_to(target)
 		var lerp_w := clampf(delta * (6.0 if dist > 3.0 else 2.6), 0.0, 1.0)
 		huohuo.global_position = huohuo.global_position.lerp(target, lerp_w)
-		if huohuo_sprite:
-			huohuo_sprite.rotation.z = sin(huohuo_t * 1.8) * 0.05
+		huohuo.rotation.y = lerp_angle(huohuo.rotation.y, cam_yaw, clampf(delta * 3.0, 0.0, 1.0))
+		if huohuo_model:
+			huohuo_model.rotation.z = sin(huohuo_t * 1.8) * 0.06
+			huohuo_model.rotation.x = sin(huohuo_t * 1.3) * 0.04
 		if huohuo_bubble_timer > 0.0:
 			huohuo_bubble_timer -= delta
 			if huohuo_bubble_timer <= 0.0 and huohuo_bubble:
